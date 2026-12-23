@@ -1,0 +1,6 @@
+{
+  "name": "CampusRide",
+  "description": "Peer-to-peer bike and scooter sharing designed exclusively by students, for students on college campuses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
