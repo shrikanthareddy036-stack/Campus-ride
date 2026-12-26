@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildBookingUpdateData,
   buildGuaranteedUserObject,
+  buildRideRequestWriteData,
   buildRideWriteData,
   buildUserDocId,
   formatFriendlyFirestoreError,
+  sortRideRequestsNewestFirst,
   sortRidesNewestFirst,
 } from './firestoreHelpers';
-import { normalizeRideDoc } from './rides';
+import { filterRideRequests, normalizeRideDoc, normalizeRideRequestDoc } from './rides';
 
 const SAMPLE_PHOTO = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
 
@@ -117,4 +119,49 @@ test('formatFriendlyFirestoreError returns actionable messages for common Firest
     formatFriendlyFirestoreError(new Error('This ride has already been booked by another passenger.'), 'booking this ride'),
     'This ride has already been booked by another passenger.'
   );
+});
+
+test('ride request payload builder, normalizer, sorter, and filter work cleanly', () => {
+  const passenger = buildGuaranteedUserObject(
+    { name: 'Priya Singh', email: 'priya@gmail.com', phone: '9876543210' },
+    'uid-priya'
+  );
+  const payload = buildRideRequestWriteData(
+    {
+      pickup: ' Koramangala 4th Block ',
+      drop: ' Manyata Tech Park ',
+      time: ' Tomorrow 8:30 AM ',
+      preferredVehicle: 'scooter',
+      notes: ' Need spare helmet ',
+    },
+    passenger,
+    '2026-12-26T12:00:00.000Z',
+    'uid-priya'
+  );
+
+  assert.equal(payload.pickup, 'Koramangala 4th Block');
+  assert.equal(payload.drop, 'Manyata Tech Park');
+  assert.equal(payload.preferredVehicle, 'scooter');
+  assert.equal(payload.status, 'open');
+  assert.equal(payload.passengerAuthUid, 'uid-priya');
+
+  const reqNew = normalizeRideRequestDoc('req-new', payload);
+  const reqOld = normalizeRideRequestDoc('req-old', {
+    pickup: 'MG Road',
+    drop: 'BTM Layout',
+    time: '6:00 PM',
+    preferredVehicle: 'bike',
+    status: 'fulfilled',
+    passengerName: 'Rahul',
+    passengerEmail: 'rahul@gmail.com',
+    createdAt: '2026-12-25T10:00:00.000Z',
+  });
+
+  assert.ok(reqNew && reqOld);
+  const sorted = sortRideRequestsNewestFirst([reqOld, reqNew]);
+  assert.equal(sorted[0].id, 'req-new');
+  assert.equal(filterRideRequests(sorted, '', 'open').length, 1);
+  assert.equal(filterRideRequests(sorted, '', 'scooter').length, 1);
+  assert.equal(filterRideRequests(sorted, 'manyata', 'all').length, 1);
+  assert.equal(filterRideRequests(sorted, '', 'bike').length, 1);
 });

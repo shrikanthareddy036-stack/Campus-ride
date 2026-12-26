@@ -1,4 +1,11 @@
-import type { LiveRide, RideStatus, VehicleCategory } from '../types';
+import type {
+  LiveRide,
+  PreferredVehicle,
+  RideRequest,
+  RideRequestStatus,
+  RideStatus,
+  VehicleCategory,
+} from '../types';
 import { isSafeImageUrl } from './validation';
 
 export function getInitials(name: string): string {
@@ -191,6 +198,106 @@ export function filterLiveRides(
     if (categoryFilter === 'helmet') return ride.helmetIncluded;
     if (categoryFilter === 'under50') return ride.price <= 50;
     if (categoryFilter !== 'all') return ride.category === categoryFilter;
+    return true;
+  });
+}
+
+function inferPreferredVehicle(raw: string): PreferredVehicle {
+  const val = raw.trim().toLowerCase();
+  if (val === 'scooter' || val.includes('scoot') || val.includes('activa') || val.includes('jupiter')) {
+    return 'scooter';
+  }
+  if (val === 'ecycle' || val.includes('e-bike') || val.includes('ebike') || val.includes('e-cycle') || val.includes('electric')) {
+    return 'ecycle';
+  }
+  if (val === 'cycle' || val.includes('bicycle')) {
+    return 'cycle';
+  }
+  if (val === 'bike' || val.includes('gear')) {
+    return 'bike';
+  }
+  return 'any';
+}
+
+function inferRequestStatus(raw: string): RideRequestStatus {
+  const val = raw.trim().toLowerCase();
+  if (val.includes('fulfill') || val.includes('close') || val.includes('done') || val.includes('complete')) {
+    return 'fulfilled';
+  }
+  if (val.includes('cancel')) {
+    return 'cancelled';
+  }
+  return 'open';
+}
+
+export function formatPreferredVehicleLabel(vehicle: PreferredVehicle): string {
+  switch (vehicle) {
+    case 'scooter':
+      return 'Scooter';
+    case 'bike':
+      return 'Gear Bike';
+    case 'ecycle':
+      return 'E-Bike / E-Cycle';
+    case 'cycle':
+      return 'Cycle';
+    default:
+      return 'Any Vehicle';
+  }
+}
+
+export function normalizeRideRequestDoc(docId: string, data: unknown): RideRequest | null {
+  if (!data || typeof data !== 'object') return null;
+  const row = data as Record<string, unknown>;
+
+  const pickup = pickString(row, ['pickup', 'pickupLocation', 'from', 'origin']);
+  const drop = pickString(row, ['drop', 'dropLocation', 'to', 'destination']);
+  if (!pickup && !drop) return null;
+
+  const time = pickString(row, ['time', 'desiredTime', 'departureTime', 'slot']) || 'Flexible time';
+  const rawVehicle = pickString(row, ['preferredVehicle', 'vehicleType', 'category']);
+  const notes = pickString(row, ['notes', 'note', 'comment', 'details']);
+  const passengerId = pickString(row, ['passengerId', 'userId']);
+  const passengerAuthUid = pickString(row, ['passengerAuthUid', 'authUid']);
+  const passengerName = pickString(row, ['passengerName', 'name']) || 'Passenger';
+  const passengerEmail = pickString(row, ['passengerEmail', 'email']).toLowerCase();
+  const passengerPhone = pickString(row, ['passengerPhone', 'phone', 'mobile']);
+  const rawPassengerPhoto = pickString(row, ['passengerPhoto', 'photo']);
+  const rawStatus = pickString(row, ['status']);
+  const createdAt = normalizeTimestamp(row.createdAt);
+  const fulfilledAt = normalizeTimestamp(row.fulfilledAt);
+
+  return {
+    id: docId,
+    pickup: pickup || 'Pickup TBD',
+    drop: drop || 'Drop TBD',
+    time,
+    preferredVehicle: inferPreferredVehicle(rawVehicle),
+    notes: notes || undefined,
+    passengerId: passengerId || undefined,
+    passengerAuthUid: passengerAuthUid || undefined,
+    passengerName,
+    passengerEmail,
+    passengerPhone,
+    passengerPhoto: isSafeImageUrl(rawPassengerPhoto) ? rawPassengerPhoto : '',
+    status: inferRequestStatus(rawStatus),
+    createdAt,
+    fulfilledAt,
+  };
+}
+
+export function filterRideRequests(
+  requests: RideRequest[],
+  search: string,
+  filter: 'all' | 'open' | PreferredVehicle
+): RideRequest[] {
+  const q = search.trim().toLowerCase();
+  return requests.filter((req) => {
+    if (q) {
+      const hay = `${req.pickup} ${req.drop} ${req.time} ${req.passengerName} ${req.notes ?? ''} ${formatPreferredVehicleLabel(req.preferredVehicle)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (filter === 'open') return req.status === 'open';
+    if (filter !== 'all') return req.preferredVehicle === filter;
     return true;
   });
 }

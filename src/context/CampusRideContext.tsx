@@ -4,14 +4,26 @@ import { auth, signInWithGoogle, signOutFirebase } from '../firebase';
 import {
   bookRideInFirestore,
   fetchLiveRides,
+  fetchRideRequests,
   fetchUserProfileByUid,
+  markRideRequestFulfilledInFirestore,
+  postRideRequestToFirestore,
   postRideToFirestore,
   registerUserInFirestore,
   subscribeLiveRides,
+  subscribeRideRequests,
   type PostRidePayload,
+  type PostRideRequestPayload,
 } from '../services/firestoreService';
 import { buildGuaranteedUserObject } from '../utils/firestoreHelpers';
-import type { AppMode, AppTab, LiveRide, ToastMessage, UserProfile } from '../types';
+import type {
+  AppMode,
+  AppTab,
+  LiveRide,
+  RideRequest,
+  ToastMessage,
+  UserProfile,
+} from '../types';
 import { isSafeImageUrl, isValidPhone, normalizePhone } from '../utils/validation';
 import {
   clearBiometricRecord,
@@ -66,6 +78,7 @@ function loadPreferences(): PreferencesState {
 interface CampusRideContextValue {
   user: UserProfile | null;
   authUid: string | null;
+  authReady: boolean;
   biometricRecord: BiometricRecord | null;
   darkMode: boolean;
   toggleDarkMode: () => void;
@@ -78,8 +91,12 @@ interface CampusRideContextValue {
   rides: LiveRide[];
   isLoadingRides: boolean;
   ridesError: string | null;
+  rideRequests: RideRequest[];
+  isLoadingRequests: boolean;
+  requestsError: string | null;
   isSubmitting: boolean;
   refreshRides: (options?: { silent?: boolean }) => Promise<void>;
+  refreshRideRequests: (options?: { silent?: boolean }) => Promise<void>;
   favorites: string[];
   toggleFavorite: (rideId: string) => void;
   bookingRide: LiveRide | null;
@@ -101,9 +118,12 @@ interface CampusRideContextValue {
   forgetSavedBiometric: () => void;
   logout: () => Promise<void>;
   publishRide: (input: PostRidePayload) => Promise<{ ok: boolean; error?: string }>;
+  publishRideRequest: (input: PostRideRequestPayload) => Promise<{ ok: boolean; error?: string }>;
+  fulfillRideRequest: (requestId: string) => Promise<{ ok: boolean; error?: string }>;
   confirmBooking: (ride: LiveRide) => Promise<{ ok: boolean; error?: string }>;
   myPostedRides: LiveRide[];
   myBookedRides: LiveRide[];
+  myPostedRequests: RideRequest[];
   toasts: ToastMessage[];
   pushToast: (message: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
@@ -114,6 +134,7 @@ const CampusRideContext = createContext<CampusRideContextValue | null>(null);
 export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(loadSavedUser);
   const [authUid, setAuthUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
   const [biometricRecord, setBiometricRecord] = useState<BiometricRecord | null>(loadBiometricRecord);
   const [prefs, setPrefs] = useState<PreferencesState>(loadPreferences);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -123,8 +144,12 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [rides, setRides] = useState<LiveRide[]>([]);
   const [isLoadingRides, setIsLoadingRides] = useState(false);
   const [ridesError, setRidesError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const [rideRequests, setRideRequests] = useState<RideRequest[]>([]);
+  const [isLoadingRequests, setIsLoadingRequests] = useState(false);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [bookingRide, setBookingRide] = useState<LiveRide | null>(null);
   const [sosOpen, setSosOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -172,16 +197,23 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
-  // Track Firebase Auth UID changes (e.g., anonymous -> Google Sign-In -> signed out)
+  // Track Firebase Auth state (never invokes Anonymous Sign-In)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setAuthUid(firebaseUser?.uid ?? null);
+      setAuthReady(true);
     });
     return () => unsubscribe();
   }, []);
 
   const refreshRides = useCallback(
     async (options?: { silent?: boolean }) => {
+      if (!auth.currentUser) {
+        setRides([]);
+        setRidesError(null);
+        setIsLoadingRides(false);
+        return;
+      }
       if (!options?.silent) {
         setIsLoadingRides(true);
       }
@@ -205,11 +237,52 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [pushToast]
   );
 
-  // Subscribe to real-time live rides from Firebase Firestore whenever auth UID changes
+  const refreshRideRequests = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!auth.currentUser) {
+        setRideRequests([]);
+        setRequestsError(null);
+        setIsLoadingRequests(false);
+        return;
+      }
+      if (!options?.silent) {
+        setIsLoadingRequests(true);
+      }
+      setRequestsError(null);
+      try {
+        const live = await fetchRideRequests();
+        setRideRequests(live);
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to load passenger requests right now.';
+        setRequestsError(message);
+        if (!options?.silent) {
+          pushToast(message, 'danger');
+        }
+      } finally {
+        setIsLoadingRequests(false);
+      }
+    },
+    [pushToast]
+  );
+
+  // Subscribe to real-time rides & passenger requests strictly after Google Sign-In
   useEffect(() => {
+    if (!authReady || !authUid) {
+      setRides([]);
+      setRidesError(null);
+      setIsLoadingRides(false);
+      setRideRequests([]);
+      setRequestsError(null);
+      setIsLoadingRequests(false);
+      return;
+    }
+
     setIsLoadingRides(true);
     setRidesError(null);
-    const unsubscribe = subscribeLiveRides(
+    const unsubRides = subscribeLiveRides(
       (live) => {
         setRides(live);
         setRidesError(null);
@@ -220,10 +293,26 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setIsLoadingRides(false);
       }
     );
+
+    setIsLoadingRequests(true);
+    setRequestsError(null);
+    const unsubRequests = subscribeRideRequests(
+      (live) => {
+        setRideRequests(live);
+        setRequestsError(null);
+        setIsLoadingRequests(false);
+      },
+      (message) => {
+        setRequestsError(message);
+        setIsLoadingRequests(false);
+      }
+    );
+
     return () => {
-      unsubscribe();
+      unsubRides();
+      unsubRequests();
     };
-  }, [authUid]);
+  }, [authReady, authUid]);
 
   const toggleDarkMode = useCallback(() => {
     setPrefs((prev) => ({ ...prev, darkMode: !prev.darkMode }));
@@ -341,7 +430,6 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
 
         setActiveTab('home');
-        void refreshRides({ silent: true });
         return { ok: true };
       } catch (err) {
         const msg =
@@ -354,13 +442,13 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setIsSubmitting(false);
       }
     },
-    [persistUser, pushToast, refreshRides]
+    [persistUser, pushToast]
   );
 
   const updateUserProfileDetails = useCallback(
     async (updates: { name?: string; phone?: string }): Promise<{ ok: boolean; error?: string }> => {
       if (!user) {
-        return { ok: false, error: 'Please sign in first.' };
+        return { ok: false, error: 'Please sign in with Google first.' };
       }
       const nextName = (updates.name ?? user.name).trim();
       if (nextName.length < 2) {
@@ -422,8 +510,11 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const unlockedUser = await verifyBiometricCredential();
       persistUser(unlockedUser);
       setActiveTab('home');
-      pushToast(`Welcome back, ${unlockedUser.name}!`, 'success');
-      void refreshRides({ silent: true });
+      if (auth.currentUser) {
+        pushToast(`Welcome back, ${unlockedUser.name}!`, 'success');
+      } else {
+        pushToast(`Unlocked profile. Tap Continue with Google to sync live rides.`, 'info');
+      }
       return true;
     } catch (err) {
       const msg =
@@ -433,7 +524,7 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } finally {
       setIsSubmitting(false);
     }
-  }, [persistUser, pushToast, refreshRides]);
+  }, [persistUser, pushToast]);
 
   const forgetSavedBiometric = useCallback(() => {
     clearBiometricRecord();
@@ -453,7 +544,7 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const publishRide = useCallback(
     async (input: PostRidePayload): Promise<{ ok: boolean; error?: string }> => {
-      if (!user) {
+      if (!user || !auth.currentUser) {
         const msg = 'Please sign in with Google first to post a ride.';
         pushToast(msg, 'warning');
         return { ok: false, error: msg };
@@ -480,9 +571,66 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [pushToast, user]
   );
 
+  const publishRideRequest = useCallback(
+    async (input: PostRideRequestPayload): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !auth.currentUser) {
+        const msg = 'Please sign in with Google first to post a ride requirement.';
+        pushToast(msg, 'warning');
+        return { ok: false, error: msg };
+      }
+      setIsSubmitting(true);
+      try {
+        const result = await postRideRequestToFirestore(input, user);
+        setRideRequests((prev) =>
+          prev.some((item) => item.id === result.id) ? prev : [result.request, ...prev]
+        );
+        setRequestsError(null);
+        pushToast(`Requirement posted: ${input.pickup} → ${input.drop}!`, 'success');
+        return { ok: true };
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Could not post your requirement to Firestore.';
+        pushToast(msg, 'danger');
+        return { ok: false, error: msg };
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [pushToast, user]
+  );
+
+  const fulfillRideRequest = useCallback(
+    async (requestId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!auth.currentUser) {
+        const msg = 'Please sign in with Google first.';
+        pushToast(msg, 'warning');
+        return { ok: false, error: msg };
+      }
+      setIsSubmitting(true);
+      try {
+        await markRideRequestFulfilledInFirestore(requestId);
+        setRideRequests((prev) =>
+          prev.map((req) =>
+            req.id === requestId ? { ...req, status: 'fulfilled' } : req
+          )
+        );
+        pushToast('Request marked as fulfilled!', 'success');
+        return { ok: true };
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Could not update request status.';
+        pushToast(msg, 'danger');
+        return { ok: false, error: msg };
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [pushToast]
+  );
+
   const confirmBooking = useCallback(
     async (ride: LiveRide): Promise<{ ok: boolean; error?: string }> => {
-      if (!user) {
+      if (!user || !auth.currentUser) {
         const msg = 'Please sign in with Google first to book a ride.';
         pushToast(msg, 'warning');
         return { ok: false, error: msg };
@@ -523,9 +671,20 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return rides.filter((r) => (r.passengerEmail ?? '').toLowerCase() === me);
   }, [rides, user]);
 
+  const myPostedRequests = useMemo(() => {
+    if (!user) return [];
+    const me = user.email.toLowerCase();
+    return rideRequests.filter(
+      (r) =>
+        (r.passengerAuthUid && authUid && r.passengerAuthUid === authUid) ||
+        r.passengerEmail.toLowerCase() === me
+    );
+  }, [rideRequests, user, authUid]);
+
   const value: CampusRideContextValue = {
     user,
     authUid,
+    authReady,
     biometricRecord,
     darkMode: prefs.darkMode,
     toggleDarkMode,
@@ -538,8 +697,12 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     rides,
     isLoadingRides,
     ridesError,
+    rideRequests,
+    isLoadingRequests,
+    requestsError,
     isSubmitting,
     refreshRides,
+    refreshRideRequests,
     favorites: prefs.favorites,
     toggleFavorite,
     bookingRide,
@@ -554,9 +717,12 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     forgetSavedBiometric,
     logout,
     publishRide,
+    publishRideRequest,
+    fulfillRideRequest,
     confirmBooking,
     myPostedRides,
     myBookedRides,
+    myPostedRequests,
     toasts,
     pushToast,
     dismissToast,

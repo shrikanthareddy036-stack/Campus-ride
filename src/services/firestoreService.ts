@@ -10,20 +10,24 @@ import {
   query,
   runTransaction,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
-import { db, ensureFirebaseAuth, handleFirestoreError, OperationType } from '../firebase';
-import type { LiveRide, UserProfile, VehicleCategory } from '../types';
+import { auth, db, handleFirestoreError, OperationType, requireFirebaseAuth } from '../firebase';
+import type { LiveRide, PreferredVehicle, RideRequest, UserProfile, VehicleCategory } from '../types';
 import {
   buildBookingUpdateData,
   buildGuaranteedUserObject,
+  buildRideRequestWriteData,
   buildRideWriteData,
   formatFriendlyFirestoreError,
+  sortRideRequestsNewestFirst,
   sortRidesNewestFirst,
 } from '../utils/firestoreHelpers';
-import { normalizeRideDoc } from '../utils/rides';
+import { normalizeRideDoc, normalizeRideRequestDoc } from '../utils/rides';
 
 export const USERS_COLLECTION = 'users';
 export const RIDES_COLLECTION = 'rides';
+export const RIDE_REQUESTS_COLLECTION = 'ride_requests';
 
 export interface PostRidePayload {
   pickup: string;
@@ -33,6 +37,14 @@ export interface PostRidePayload {
   category: VehicleCategory;
   helmetIncluded: boolean;
   price: number;
+}
+
+export interface PostRideRequestPayload {
+  pickup: string;
+  drop: string;
+  time: string;
+  preferredVehicle: PreferredVehicle;
+  notes?: string;
 }
 
 export interface RegisterUserResult {
@@ -45,8 +57,17 @@ export interface PostRideResult {
   ride: LiveRide;
 }
 
+export interface PostRideRequestResult {
+  id: string;
+  request: RideRequest;
+}
+
 function buildRidesQuery() {
   return query(collection(db, RIDES_COLLECTION), orderBy('createdAt', 'desc'), limit(100));
+}
+
+function buildRideRequestsQuery() {
+  return query(collection(db, RIDE_REQUESTS_COLLECTION), orderBy('createdAt', 'desc'), limit(100));
 }
 
 /**
@@ -58,7 +79,7 @@ export async function fetchUserProfileByUid(uid: string): Promise<UserProfile | 
   const path = `${USERS_COLLECTION}/${cleanUid}`;
 
   try {
-    await ensureFirebaseAuth();
+    await requireFirebaseAuth();
     const snap = await getDoc(doc(db, USERS_COLLECTION, cleanUid));
     if (!snap.exists()) return null;
     const data = snap.data() as Partial<UserProfile>;
@@ -78,7 +99,7 @@ export async function registerUserInFirestore(
   explicitUid?: string
 ): Promise<RegisterUserResult> {
   try {
-    const authUser = await ensureFirebaseAuth();
+    const authUser = await requireFirebaseAuth();
     const docId = explicitUid?.trim() || authUser.uid;
     const safeUser = buildGuaranteedUserObject(user, docId);
     const path = `${USERS_COLLECTION}/${docId}`;
@@ -113,7 +134,7 @@ export async function registerUserInFirestore(
  */
 export async function fetchLiveRides(): Promise<LiveRide[]> {
   try {
-    await ensureFirebaseAuth();
+    await requireFirebaseAuth();
     const snapshot = await getDocs(buildRidesQuery());
     const parsed: LiveRide[] = [];
     snapshot.forEach((docSnap) => {
@@ -128,59 +149,43 @@ export async function fetchLiveRides(): Promise<LiveRide[]> {
 }
 
 /**
- * Authenticates via Firebase Auth and subscribes to real-time updates on the
- * latest 100 rides in Firestore. Returns an unsubscribe cleanup function.
+ * Subscribes to real-time updates on the latest 100 rides in Firestore for the
+ * currently authenticated Google user.
  */
 export function subscribeLiveRides(
   onData: (rides: LiveRide[]) => void,
   onError: (message: string) => void
 ): () => void {
-  let cancelled = false;
-  let unsubscribeSnapshot: (() => void) | null = null;
+  if (!auth.currentUser) {
+    return () => {};
+  }
 
-  void ensureFirebaseAuth()
-    .then(() => {
-      if (cancelled) return;
-      unsubscribeSnapshot = onSnapshot(
-        buildRidesQuery(),
-        (snapshot) => {
-          const parsed: LiveRide[] = [];
-          snapshot.forEach((docSnap) => {
-            const ride = normalizeRideDoc(docSnap.id, docSnap.data());
-            if (ride) parsed.push(ride);
-          });
-          onData(sortRidesNewestFirst(parsed));
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.LIST, RIDES_COLLECTION);
-          onError(formatFriendlyFirestoreError(error, 'syncing live rides'));
-        }
-      );
-    })
-    .catch((error) => {
-      if (cancelled) return;
+  return onSnapshot(
+    buildRidesQuery(),
+    (snapshot) => {
+      const parsed: LiveRide[] = [];
+      snapshot.forEach((docSnap) => {
+        const ride = normalizeRideDoc(docSnap.id, docSnap.data());
+        if (ride) parsed.push(ride);
+      });
+      onData(sortRidesNewestFirst(parsed));
+    },
+    (error) => {
       handleFirestoreError(error, OperationType.LIST, RIDES_COLLECTION);
-      onError(formatFriendlyFirestoreError(error, 'authenticating with Firebase'));
-    });
-
-  return () => {
-    cancelled = true;
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
+      onError(formatFriendlyFirestoreError(error, 'syncing live rides'));
     }
-  };
+  );
 }
 
 /**
- * Publishes a new open ride to the Firestore `rides` collection and returns the
- * created document ID plus normalized ride object.
+ * Publishes a new open ride to the Firestore `rides` collection.
  */
 export async function postRideToFirestore(
   input: PostRidePayload,
   user: UserProfile
 ): Promise<PostRideResult> {
   try {
-    const authUser = await ensureFirebaseAuth();
+    const authUser = await requireFirebaseAuth();
     const payload = buildRideWriteData(input, user, new Date().toISOString(), authUser.uid);
     const docRef = await addDoc(collection(db, RIDES_COLLECTION), payload);
     const ride = normalizeRideDoc(docRef.id, payload) ?? {
@@ -223,7 +228,7 @@ export async function bookRideInFirestore(
   const rideRef = doc(db, RIDES_COLLECTION, rideId);
 
   try {
-    const authUser = await ensureFirebaseAuth();
+    const authUser = await requireFirebaseAuth();
     const bookingUpdate = buildBookingUpdateData(
       passenger,
       new Date().toISOString(),
@@ -244,5 +249,107 @@ export async function bookRideInFirestore(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
     throw new Error(formatFriendlyFirestoreError(error, 'booking this ride'));
+  }
+}
+
+/**
+ * Fetches passenger ride requests once from Firestore `ride_requests` collection.
+ */
+export async function fetchRideRequests(): Promise<RideRequest[]> {
+  try {
+    await requireFirebaseAuth();
+    const snapshot = await getDocs(buildRideRequestsQuery());
+    const parsed: RideRequest[] = [];
+    snapshot.forEach((docSnap) => {
+      const req = normalizeRideRequestDoc(docSnap.id, docSnap.data());
+      if (req) parsed.push(req);
+    });
+    return sortRideRequestsNewestFirst(parsed);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, RIDE_REQUESTS_COLLECTION);
+    throw new Error(formatFriendlyFirestoreError(error, 'loading passenger requests'));
+  }
+}
+
+/**
+ * Subscribes to real-time updates on the latest 100 passenger ride requests.
+ */
+export function subscribeRideRequests(
+  onData: (requests: RideRequest[]) => void,
+  onError: (message: string) => void
+): () => void {
+  if (!auth.currentUser) {
+    return () => {};
+  }
+
+  return onSnapshot(
+    buildRideRequestsQuery(),
+    (snapshot) => {
+      const parsed: RideRequest[] = [];
+      snapshot.forEach((docSnap) => {
+        const req = normalizeRideRequestDoc(docSnap.id, docSnap.data());
+        if (req) parsed.push(req);
+      });
+      onData(sortRideRequestsNewestFirst(parsed));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, RIDE_REQUESTS_COLLECTION);
+      onError(formatFriendlyFirestoreError(error, 'syncing passenger requests'));
+    }
+  );
+}
+
+/**
+ * Posts a passenger ride requirement to the separate `ride_requests` collection.
+ */
+export async function postRideRequestToFirestore(
+  input: PostRideRequestPayload,
+  user: UserProfile
+): Promise<PostRideRequestResult> {
+  try {
+    const authUser = await requireFirebaseAuth();
+    const payload = buildRideRequestWriteData(input, user, new Date().toISOString(), authUser.uid);
+    const docRef = await addDoc(collection(db, RIDE_REQUESTS_COLLECTION), payload);
+    const request = normalizeRideRequestDoc(docRef.id, payload) ?? {
+      id: docRef.id,
+      pickup: payload.pickup,
+      drop: payload.drop,
+      time: payload.time,
+      preferredVehicle: payload.preferredVehicle,
+      notes: payload.notes || undefined,
+      passengerId: payload.passengerId,
+      passengerAuthUid: payload.passengerAuthUid,
+      passengerName: payload.passengerName,
+      passengerEmail: payload.passengerEmail,
+      passengerPhone: payload.passengerPhone,
+      passengerPhoto: payload.passengerPhoto,
+      status: payload.status,
+      createdAt: payload.createdAt,
+    };
+    return { id: docRef.id, request };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, RIDE_REQUESTS_COLLECTION);
+    throw new Error(formatFriendlyFirestoreError(error, 'posting your requirement'));
+  }
+}
+
+/**
+ * Marks a passenger ride request as fulfilled once matched with a driver.
+ */
+export async function markRideRequestFulfilledInFirestore(requestId: string): Promise<void> {
+  const cleanId = requestId.trim();
+  if (!cleanId) {
+    throw new Error('Request ID is missing.');
+  }
+  const path = `${RIDE_REQUESTS_COLLECTION}/${cleanId}`;
+  try {
+    await requireFirebaseAuth();
+    await updateDoc(doc(db, RIDE_REQUESTS_COLLECTION, cleanId), {
+      status: 'fulfilled',
+      fulfilledAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw new Error(formatFriendlyFirestoreError(error, 'updating your request'));
   }
 }

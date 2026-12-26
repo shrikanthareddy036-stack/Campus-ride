@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BadgeCheck,
   Bike,
+  CheckCircle2,
   Clock,
   Loader2,
   MapPin,
@@ -12,14 +13,19 @@ import {
 } from 'lucide-react';
 import { useCampusRide } from '../context/CampusRideContext';
 import { formatInr } from '../utils/fare';
+import { formatPreferredVehicleLabel } from '../utils/rides';
 import { UserAvatar } from '../components/UserAvatar';
 
 export const RidesPage: React.FC = () => {
   const {
     myBookedRides,
     myPostedRides,
+    myPostedRequests,
+    fulfillRideRequest,
     isLoadingRides,
     refreshRides,
+    refreshRideRequests,
+    isSubmitting,
     setSosOpen,
     setActiveTab,
     openBooking,
@@ -34,7 +40,10 @@ export const RidesPage: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void refreshRides()}
+            onClick={() => {
+              void refreshRides();
+              void refreshRideRequests({ silent: true });
+            }}
             disabled={isLoadingRides}
             aria-label="Refresh my rides"
             className="w-9 h-9 rounded-xl bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-700 flex items-center justify-center"
@@ -206,6 +215,60 @@ export const RidesPage: React.FC = () => {
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
                     Open · Waiting for a passenger
                   </p>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+      {/* Posted Ride Requests by Me */}
+      <section className="space-y-3">
+        <h2 className="text-base font-bold text-zinc-900 dark:text-white">
+          Your ride requests ({myPostedRequests.length})
+        </h2>
+        {myPostedRequests.length === 0 ? (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            Need a ride somewhere? Post your requirement from the Post Ride tab.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {myPostedRequests.map((req) => (
+              <article
+                key={req.id}
+                className="rounded-[20px] bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-800 p-4 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-zinc-900 dark:text-white truncate">
+                      {req.pickup} → {req.drop}
+                    </p>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      {req.time} · {formatPreferredVehicleLabel(req.preferredVehicle)}
+                    </p>
+                    {req.notes && (
+                      <p className="text-[11px] text-zinc-600 dark:text-zinc-300 mt-1">
+                        {req.notes}
+                      </p>
+                    )}
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${
+                      req.status === 'open' ? 'text-[#FF5722]' : 'text-[#0F9D58]'
+                    }`}
+                  >
+                    {req.status}
+                  </span>
+                </div>
+                {req.status === 'open' && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => void fulfillRideRequest(req.id)}
+                    className="h-8 px-3 rounded-xl bg-[#0F9D58]/10 hover:bg-[#0F9D58]/20 text-[#0F9D58] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Mark Fulfilled
+                  </button>
                 )}
               </article>
             ))}

@@ -6,6 +6,7 @@ import {
   isValidPhone,
   normalizePhone,
   validateRidePostInput,
+  validateRideRequestInput,
   validateSignupInput,
 } from './validation';
 import { filterLiveRides, getInitials, normalizeRideDoc } from './rides';
@@ -108,6 +109,33 @@ test('validateRidePostInput validates open pickup, drop, time, bike details, and
       time: 'Now',
       bikeDetails: 'Ather 450X',
       price: -10,
+    }).valid,
+    false
+  );
+});
+
+test('validateRideRequestInput requires pickup, drop, and desired departure time', () => {
+  assert.equal(
+    validateRideRequestInput({
+      pickup: 'HSR Layout',
+      drop: 'Indiranagar',
+      time: 'Today 5:30 PM',
+    }).valid,
+    true
+  );
+  assert.equal(
+    validateRideRequestInput({
+      pickup: '',
+      drop: 'Indiranagar',
+      time: 'Today 5:30 PM',
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateRideRequestInput({
+      pickup: 'HSR Layout',
+      drop: 'Indiranagar',
+      time: '',
     }).valid,
     false
   );

@@ -50,5 +50,26 @@ service cloud.firestore {
         ]);
       allow delete: if false;
     }
+
+    match /ride_requests/{requestId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.pickup is string
+        && request.resource.data.pickup.size() > 0
+        && request.resource.data.drop is string
+        && request.resource.data.drop.size() > 0
+        && request.resource.data.time is string
+        && request.resource.data.time.size() > 0
+        && request.resource.data.preferredVehicle is string
+        && request.resource.data.status == 'open';
+      allow update: if request.auth != null
+        && resource.data.passengerAuthUid == request.auth.uid
+        && request.resource.data.status in ['open', 'fulfilled', 'cancelled']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'fulfilledAt'
+        ]);
+      allow delete: if false;
+    }
   }
 }

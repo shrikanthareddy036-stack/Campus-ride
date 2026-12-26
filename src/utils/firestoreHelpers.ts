@@ -1,4 +1,12 @@
-import type { LiveRide, RideStatus, UserProfile, VehicleCategory } from '../types';
+import type {
+  LiveRide,
+  PreferredVehicle,
+  RideRequest,
+  RideRequestStatus,
+  RideStatus,
+  UserProfile,
+  VehicleCategory,
+} from '../types';
 import { isSafeImageUrl } from './validation';
 
 export function buildUserDocId(email: string, existingId?: string): string {
@@ -153,7 +161,7 @@ export function formatFriendlyFirestoreError(error: unknown, action: string): st
     hay.includes('admin-restricted-operation') ||
     hay.includes('anonymous sign-in is disabled')
   ) {
-    return 'Sign-in method is disabled in Firebase Authentication. Ensure Google Sign-In and Anonymous Sign-In are enabled in Firebase Console → Authentication → Sign-in method.';
+    return 'Google Sign-In is disabled in Firebase Authentication. Enable it in Firebase Console → Authentication → Sign-in method → Google.';
   }
   if (hay.includes('permission-denied') || hay.includes('missing or insufficient permissions')) {
     return `Permission denied while ${action}. Check that you are signed in and your Firestore security rules allow authenticated access to "users" and "rides".`;
@@ -175,6 +183,66 @@ export function formatFriendlyFirestoreError(error: unknown, action: string): st
 
 export function sortRidesNewestFirst(rides: LiveRide[]): LiveRide[] {
   return [...rides].sort((a, b) => {
+    const aTime = a.createdAt ? Date.parse(a.createdAt) : 0;
+    const bTime = b.createdAt ? Date.parse(b.createdAt) : 0;
+    if (Number.isFinite(bTime) && Number.isFinite(aTime) && bTime !== aTime) {
+      return bTime - aTime;
+    }
+    return 0;
+  });
+}
+
+export interface RideRequestWriteData {
+  pickup: string;
+  drop: string;
+  time: string;
+  preferredVehicle: PreferredVehicle;
+  notes: string;
+  passengerId: string;
+  passengerName: string;
+  passengerEmail: string;
+  passengerPhone: string;
+  passengerPhoto: string;
+  passengerAuthUid?: string;
+  status: RideRequestStatus;
+  createdAt: string;
+}
+
+export function buildRideRequestWriteData(
+  input: {
+    pickup: string;
+    drop: string;
+    time: string;
+    preferredVehicle: PreferredVehicle;
+    notes?: string;
+  },
+  user: UserProfile,
+  nowIso = new Date().toISOString(),
+  authUid?: string
+): RideRequestWriteData {
+  const safeUser = buildGuaranteedUserObject(user, authUid);
+  const payload: RideRequestWriteData = {
+    pickup: input.pickup.trim(),
+    drop: input.drop.trim(),
+    time: input.time.trim(),
+    preferredVehicle: input.preferredVehicle,
+    notes: (input.notes ?? '').trim(),
+    passengerId: authUid ?? safeUser.id ?? `ID_${Date.now()}`,
+    passengerName: safeUser.name,
+    passengerEmail: safeUser.email,
+    passengerPhone: safeUser.phone,
+    passengerPhoto: safeUser.photo,
+    status: 'open',
+    createdAt: nowIso,
+  };
+  if (authUid) {
+    payload.passengerAuthUid = authUid;
+  }
+  return payload;
+}
+
+export function sortRideRequestsNewestFirst(requests: RideRequest[]): RideRequest[] {
+  return [...requests].sort((a, b) => {
     const aTime = a.createdAt ? Date.parse(a.createdAt) : 0;
     const bTime = b.createdAt ? Date.parse(b.createdAt) : 0;
     if (Number.isFinite(bTime) && Number.isFinite(aTime) && bTime !== aTime) {

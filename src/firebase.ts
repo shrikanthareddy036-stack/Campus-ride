@@ -4,12 +4,11 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInAnonymously,
   signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
 
 export const firebaseConfig = {
   apiKey: 'AIzaSyATsEqQhUrYO34fhFvu8Tdl9FBv0FNyOpA',
@@ -44,8 +43,6 @@ if (typeof window !== 'undefined') {
       // Ignore analytics support check errors
     });
 }
-
-let pendingAuthPromise: Promise<User> | null = null;
 
 function waitForInitialAuthState(): Promise<User | null> {
   return new Promise((resolve) => {
@@ -87,7 +84,7 @@ function formatAuthError(error: unknown, fallback: string): string {
     code.includes('configuration-not-found') ||
     code.includes('admin-restricted-operation')
   ) {
-    return 'Sign-in method is disabled in Firebase Authentication. Ensure Google Sign-In and Anonymous Sign-In are enabled in Firebase Console → Authentication → Sign-in method.';
+    return 'Google Sign-In is disabled in Firebase Authentication. Enable it in Firebase Console → Authentication → Sign-in method → Google.';
   }
   if (code.includes('network-request-failed')) {
     return 'Network error while connecting to Firebase Authentication. Please check your internet connection and retry.';
@@ -97,7 +94,6 @@ function formatAuthError(error: unknown, fallback: string): string {
 
 /**
  * Signs the user in with Google via Firebase Authentication popup.
- * Replaces any temporary anonymous session with the verified Google account.
  */
 export async function signInWithGoogle(): Promise<User> {
   try {
@@ -120,36 +116,18 @@ export async function signOutFirebase(): Promise<void> {
 }
 
 /**
- * Ensures Firebase Auth has an active session (`request.auth != null`) before
- * reading or writing Firestore documents. Keeps an existing Google session if
- * signed in, or falls back to Anonymous Sign-In for browsing live rides.
+ * Returns the currently signed-in Firebase Auth user (waiting once for initial
+ * auth restoration). Never invokes Anonymous Sign-In.
  */
-export async function ensureFirebaseAuth(): Promise<User> {
+export async function requireFirebaseAuth(): Promise<User> {
   if (auth.currentUser) {
     return auth.currentUser;
   }
-  if (pendingAuthPromise) {
-    return pendingAuthPromise;
+  const existing = await waitForInitialAuthState();
+  if (existing) {
+    return existing;
   }
-
-  pendingAuthPromise = (async () => {
-    try {
-      const existing = await waitForInitialAuthState();
-      if (existing) {
-        return existing;
-      }
-      const credential = await signInAnonymously(auth);
-      return credential.user;
-    } catch (error) {
-      throw new Error(
-        formatAuthError(error, 'Could not connect to Firebase Authentication.')
-      );
-    } finally {
-      pendingAuthPromise = null;
-    }
-  })();
-
-  return pendingAuthPromise;
+  throw new Error('Please sign in with Google to access live rides.');
 }
 
 export enum OperationType {
@@ -194,18 +172,3 @@ export function handleFirestoreError(
   console.error('Firestore Error:', JSON.stringify(errInfo));
   return errInfo;
 }
-
-// Non-blocking connectivity check after auth resolves
-async function testFirestoreConnection(): Promise<void> {
-  if (typeof window === 'undefined') return;
-  try {
-    await ensureFirebaseAuth();
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Firestore is offline. Please check your Firebase configuration and network.');
-    }
-  }
-}
-
-void testFirestoreConnection();

@@ -4,14 +4,18 @@ export type AppMode = 'rider' | 'host';
 
 export type VehicleCategory = 'cycle' | 'ecycle' | 'scooter' | 'bike';
 
+export type PreferredVehicle = 'any' | VehicleCategory;
+
 export type RideStatus = 'available' | 'booked' | 'completed' | 'cancelled';
+
+export type RideRequestStatus = 'open' | 'fulfilled' | 'cancelled';
 
 export interface UserProfile {
   id?: string;
   name: string;
-  email: string; // Standard @gmail.com address
+  email: string;
   phone: string;
-  photo: string; // Compressed ~150x150 JPEG base64 data URL
+  photo: string; // Optional Google photoURL or empty string
   verifiedAt?: string;
 }
 
@@ -35,6 +39,24 @@ export interface LiveRide {
   status: RideStatus;
   createdAt?: string;
   bookedAt?: string;
+}
+
+export interface RideRequest {
+  id: string;
+  pickup: string;
+  drop: string;
+  time: string;
+  preferredVehicle: PreferredVehicle;
+  notes?: string;
+  passengerId?: string;
+  passengerAuthUid?: string;
+  passengerName: string;
+  passengerEmail: string;
+  passengerPhone: string;
+  passengerPhoto: string;
+  status: RideRequestStatus;
+  createdAt?: string;
+  fulfilledAt?: string;
 }
 
 export interface ToastMessage {

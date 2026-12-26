@@ -72,6 +72,27 @@ export function validateSignupInput(
   return { valid: true };
 }
 
+export interface RideRequestValidationInput {
+  pickup: string;
+  drop: string;
+  time: string;
+}
+
+export function validateRideRequestInput(
+  input: RideRequestValidationInput
+): { valid: boolean; error?: string } {
+  if (input.pickup.trim().length < 2) {
+    return { valid: false, error: 'Enter a pickup location.' };
+  }
+  if (input.drop.trim().length < 2) {
+    return { valid: false, error: 'Enter a drop location.' };
+  }
+  if (input.time.trim().length < 2) {
+    return { valid: false, error: 'Specify your desired departure time.' };
+  }
+  return { valid: true };
+}
+
 export function validateRidePostInput(
   input: RidePostValidationInput
 ): { valid: boolean; error?: string } {
