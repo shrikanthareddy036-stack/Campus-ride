@@ -8,7 +8,7 @@ import {
   validateRidePostInput,
   validateSignupInput,
 } from './validation';
-import { filterLiveRides, getInitials, parseSheetsResponse } from './rides';
+import { filterLiveRides, getInitials, normalizeRideDoc } from './rides';
 
 const SAMPLE_JPEG_DATA_URL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
 
@@ -35,13 +35,13 @@ test('isSafeImageUrl allows base64 JPEG/PNG/WebP and https URLs only', () => {
   assert.equal(isSafeImageUrl(''), false);
 });
 
-test('validateSignupInput requires name, gmail, phone, and face photo', () => {
+test('validateSignupInput does not require face photo or phone for Google Sign-In', () => {
   assert.equal(
     validateSignupInput({
       name: 'Kiran Rao',
       email: 'kiran.rao@gmail.com',
-      phone: '9876543210',
-      photo: SAMPLE_JPEG_DATA_URL,
+      phone: '',
+      photo: '',
     }).valid,
     true
   );
@@ -49,20 +49,31 @@ test('validateSignupInput requires name, gmail, phone, and face photo', () => {
   assert.equal(
     validateSignupInput({
       name: 'Kiran Rao',
-      email: 'kiran.rao@gmail.com',
+      email: 'kiran@college.edu',
       phone: '9876543210',
-      photo: '',
     }).valid,
-    false
+    true
   );
 
   assert.equal(
     validateSignupInput({
       name: 'Kiran Rao',
-      email: 'kiran@college.edu',
+      email: 'not-an-email',
       phone: '9876543210',
-      photo: SAMPLE_JPEG_DATA_URL,
     }).valid,
+    false
+  );
+
+  assert.equal(
+    validateSignupInput(
+      {
+        name: 'Kiran Rao',
+        email: 'kiran.rao@gmail.com',
+        phone: '9876543210',
+        photo: '',
+      },
+      { requirePhoto: true }
+    ).valid,
     false
   );
 });
@@ -102,46 +113,45 @@ test('validateRidePostInput validates open pickup, drop, time, bike details, and
   );
 });
 
-test('parseSheetsResponse handles empty arrays and flexible Google Sheets column names', () => {
-  assert.deepEqual(parseSheetsResponse({ status: 'success', data: [] }), []);
+test('normalizeRideDoc handles Firestore ride documents and timestamps cleanly', () => {
+  assert.equal(normalizeRideDoc('empty', {}), null);
 
-  const parsed = parseSheetsResponse({
-    status: 'success',
-    data: [
-      {
-        ID: 'R1',
-        Pickup: 'Majestic Bus Stand',
-        Drop: 'Electronic City',
-        Time: '9:00 AM',
-        'Bike Details': 'TVS Jupiter · Helmet included',
-        Price: '₹45',
-        'Rider Name': 'Meera Nair',
-        'Rider Email': 'meera@gmail.com',
-        'Rider Phone': '9988776655',
-        'Rider Photo': SAMPLE_JPEG_DATA_URL,
-        Status: 'available',
-      },
-      {
-        rideId: 'R2',
-        pickupLocation: 'HSR Layout',
-        dropLocation: 'Silk Board',
-        departureTime: '10:30 AM',
-        vehicleModel: 'Yulu Miracle',
-        contribution: 25,
-        hostName: 'Arjun Patel',
-        hostEmail: 'arjun@gmail.com',
-        hostPhone: '9123456789',
-        passengerName: 'Sneha Verma',
-        passengerEmail: 'sneha@gmail.com',
-        passengerPhone: '9898989898',
-        passengerPhoto: 'javascript:alert(1)',
-        status: 'booked',
-      },
-    ],
+  const r1 = normalizeRideDoc('R1', {
+    pickup: 'Majestic Bus Stand',
+    drop: 'Electronic City',
+    time: '9:00 AM',
+    bikeDetails: 'TVS Jupiter · Helmet included',
+    helmetIncluded: true,
+    price: 45,
+    riderName: 'Meera Nair',
+    riderEmail: 'meera@gmail.com',
+    riderPhone: '9988776655',
+    riderPhoto: SAMPLE_JPEG_DATA_URL,
+    status: 'available',
+    createdAt: { toDate: () => new Date('2026-12-20T09:00:00.000Z') },
   });
 
-  assert.equal(parsed.length, 2);
-  // Most recent row comes first
+  const r2 = normalizeRideDoc('R2', {
+    pickup: 'HSR Layout',
+    drop: 'Silk Board',
+    time: '10:30 AM',
+    bikeDetails: 'Yulu Miracle',
+    price: 25,
+    riderName: 'Arjun Patel',
+    riderEmail: 'arjun@gmail.com',
+    riderPhone: '9123456789',
+    passengerName: 'Sneha Verma',
+    passengerEmail: 'sneha@gmail.com',
+    passengerPhone: '9898989898',
+    passengerPhoto: 'javascript:alert(1)',
+    status: 'booked',
+    createdAt: '2026-12-21T10:30:00.000Z',
+  });
+
+  assert.ok(r1);
+  assert.ok(r2);
+  const parsed = [r2, r1];
+
   assert.equal(parsed[0].id, 'R2');
   assert.equal(parsed[0].status, 'booked');
   assert.equal(parsed[0].passengerPhoto, undefined); // unsafe scheme stripped
@@ -152,6 +162,7 @@ test('parseSheetsResponse handles empty arrays and flexible Google Sheets column
   assert.equal(parsed[1].helmetIncluded, true);
   assert.equal(parsed[1].riderPhoto, SAMPLE_JPEG_DATA_URL);
   assert.equal(parsed[1].category, 'scooter');
+  assert.equal(parsed[1].createdAt, '2026-12-20T09:00:00.000Z');
 
   assert.equal(filterLiveRides(parsed, 'majestic', 'all').length, 1);
   assert.equal(filterLiveRides(parsed, '', 'available').length, 1);

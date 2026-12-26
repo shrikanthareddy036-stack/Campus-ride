@@ -40,20 +40,45 @@ function pickNumber(row: Record<string, unknown>, keys: string[], fallback = 0):
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function parseBool(raw: string): boolean {
-  const val = raw.trim().toLowerCase();
-  return val === 'true' || val === 'yes' || val === '1' || val === 'included' || val === 'with helmet';
+function parseBool(raw: unknown): boolean {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') return raw === 1;
+  if (typeof raw === 'string') {
+    const val = raw.trim().toLowerCase();
+    return val === 'true' || val === 'yes' || val === '1' || val === 'included' || val === 'with helmet';
+  }
+  return false;
 }
 
 function inferCategory(rawCategory: string, bikeDetails: string): VehicleCategory {
   const hay = `${rawCategory} ${bikeDetails}`.toLowerCase();
-  if (hay.includes('yulu') || hay.includes('e-cycle') || hay.includes('ecycle') || hay.includes('electric') || hay.includes('ather') || hay.includes('ola')) {
+  if (
+    hay.includes('yulu') ||
+    hay.includes('e-cycle') ||
+    hay.includes('ecycle') ||
+    hay.includes('electric') ||
+    hay.includes('ather') ||
+    hay.includes('ola')
+  ) {
     return 'ecycle';
   }
-  if (hay.includes('cycle') || hay.includes('bicycle') || hay.includes('hero sprint') || hay.includes('firefox') || hay.includes('rockrider')) {
+  if (
+    hay.includes('cycle') ||
+    hay.includes('bicycle') ||
+    hay.includes('hero sprint') ||
+    hay.includes('firefox') ||
+    hay.includes('rockrider')
+  ) {
     return 'cycle';
   }
-  if (hay.includes('activa') || hay.includes('jupiter') || hay.includes('access') || hay.includes('scoot') || hay.includes('ntorq') || hay.includes('dio')) {
+  if (
+    hay.includes('activa') ||
+    hay.includes('jupiter') ||
+    hay.includes('access') ||
+    hay.includes('scoot') ||
+    hay.includes('ntorq') ||
+    hay.includes('dio')
+  ) {
     return 'scooter';
   }
   return 'bike';
@@ -69,6 +94,26 @@ function inferStatus(rawStatus: string, passengerEmail: string, passengerName: s
   return 'available';
 }
 
+function normalizeTimestamp(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (value && typeof value === 'object' && 'toDate' in value) {
+    const toDate = (value as { toDate?: () => Date }).toDate;
+    if (typeof toDate === 'function') {
+      try {
+        return toDate().toISOString();
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function normalizeRideDoc(docId: string, data: unknown): LiveRide | null {
+  if (!data || typeof data !== 'object') return null;
+  return normalizeRideRow({ ...(data as Record<string, unknown>), id: docId });
+}
+
 export function normalizeRideRow(input: unknown, index = 0): LiveRide | null {
   if (!input || typeof input !== 'object') return null;
   const row = input as Record<string, unknown>;
@@ -79,14 +124,13 @@ export function normalizeRideRow(input: unknown, index = 0): LiveRide | null {
   const riderName = pickString(row, ['riderName', 'hostName', 'driverName', 'name', 'ownerName']);
   const riderEmail = pickString(row, ['riderEmail', 'hostEmail', 'driverEmail', 'email', 'gmail']);
 
-  // Skip completely empty rows or non-ride user records if mixed in a sheet
   if (!pickup && !drop && !bikeDetails) {
     return null;
   }
 
   const time = pickString(row, ['time', 'departureTime', 'pickupTime', 'slot', 'when']) || 'Flexible time';
   const price = pickNumber(row, ['price', 'contribution', 'fare', 'amount', 'cost', 'rate'], 0);
-  const rawHelmet = pickString(row, ['helmetIncluded', 'helmet', 'spareHelmet']);
+  const rawHelmet = row.helmetIncluded ?? row.helmet ?? row.spareHelmet;
   const rawCategory = pickString(row, ['category', 'vehicleType', 'type']);
   const riderPhone = pickString(row, ['riderPhone', 'hostPhone', 'driverPhone', 'phone', 'mobile']);
   const rawRiderPhoto = pickString(row, ['riderPhoto', 'hostPhoto', 'driverPhoto', 'photo', 'facePhoto', 'avatar']);
@@ -97,9 +141,17 @@ export function normalizeRideRow(input: unknown, index = 0): LiveRide | null {
   const rawPassengerPhoto = pickString(row, ['passengerPhoto', 'bookedByPhoto', 'bookerPhoto', 'guestPhoto']);
 
   const rawStatus = pickString(row, ['status', 'rideStatus', 'bookingStatus']);
-  const createdAt = pickString(row, ['createdAt', 'timestamp', 'date', 'postedAt']);
-  const bookedAt = pickString(row, ['bookedAt', 'bookingTime']);
-  const id = pickString(row, ['id', 'rideId', 'rowId', 'uuid']) || `ride-${index}-${pickup.slice(0, 8)}-${time.slice(0, 6)}`;
+  const createdAt =
+    normalizeTimestamp(row.createdAt) ||
+    pickString(row, ['timestamp', 'date', 'postedAt']) ||
+    undefined;
+  const bookedAt =
+    normalizeTimestamp(row.bookedAt) ||
+    pickString(row, ['bookingTime']) ||
+    undefined;
+  const id =
+    pickString(row, ['id', 'rideId', 'rowId', 'uuid']) ||
+    `ride-${index}-${pickup.slice(0, 8)}-${time.slice(0, 6)}`;
 
   return {
     id,
@@ -119,26 +171,9 @@ export function normalizeRideRow(input: unknown, index = 0): LiveRide | null {
     passengerPhone: passengerPhone || undefined,
     passengerPhoto: isSafeImageUrl(rawPassengerPhoto) ? rawPassengerPhoto : undefined,
     status: inferStatus(rawStatus, passengerEmail, passengerName),
-    createdAt: createdAt || undefined,
-    bookedAt: bookedAt || undefined,
+    createdAt,
+    bookedAt,
   };
-}
-
-export function parseSheetsResponse(payload: unknown): LiveRide[] {
-  if (!payload || typeof payload !== 'object') {
-    throw new Error('Unexpected response format from Google Sheets.');
-  }
-  const obj = payload as Record<string, unknown>;
-  if (obj.status === 'error') {
-    throw new Error(typeof obj.message === 'string' ? obj.message : 'Backend returned an error.');
-  }
-  const rows = Array.isArray(obj.data) ? obj.data : [];
-  const normalized: LiveRide[] = [];
-  rows.forEach((row, index) => {
-    const ride = normalizeRideRow(row, index);
-    if (ride) normalized.push(ride);
-  });
-  return normalized.reverse();
 }
 
 export function filterLiveRides(

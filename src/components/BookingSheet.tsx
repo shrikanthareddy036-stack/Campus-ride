@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   BadgeCheck,
   Bike,
@@ -16,6 +17,11 @@ import { UserAvatar } from './UserAvatar';
 
 export const BookingSheet: React.FC = () => {
   const { bookingRide, closeBooking, confirmBooking, user, isSubmitting } = useCampusRide();
+  const [bookingError, setBookingError] = useState('');
+
+  useEffect(() => {
+    setBookingError('');
+  }, [bookingRide?.id]);
 
   if (!bookingRide) return null;
 
@@ -185,7 +191,16 @@ export const BookingSheet: React.FC = () => {
         </div>
 
         {/* Sticky Footer CTA */}
-        <div className="px-5 py-4 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#161B19] shrink-0">
+        <div className="px-5 py-4 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#161B19] shrink-0 space-y-2.5">
+          {bookingError && (
+            <div
+              role="alert"
+              className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-start gap-2 text-xs font-medium text-red-700 dark:text-red-300"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{bookingError}</span>
+            </div>
+          )}
           {isBooked ? (
             <button
               type="button"
@@ -207,7 +222,14 @@ export const BookingSheet: React.FC = () => {
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={() => void confirmBooking(bookingRide)}
+              onClick={() => {
+                setBookingError('');
+                void confirmBooking(bookingRide).then((res) => {
+                  if (!res.ok) {
+                    setBookingError(res.error ?? 'Could not complete booking. Please try again.');
+                  }
+                });
+              }}
               className="w-full h-12 rounded-2xl bg-[#FF5722] hover:bg-[#E64A19] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
             >
               {isSubmitting ? (

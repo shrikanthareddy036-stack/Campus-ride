@@ -45,7 +45,7 @@ export const HostPage: React.FC = () => {
       return;
     }
 
-    const ok = await publishRide({
+    const result = await publishRide({
       pickup,
       drop,
       time,
@@ -54,12 +54,14 @@ export const HostPage: React.FC = () => {
       helmetIncluded,
       price: numericPrice,
     });
-    if (ok) {
+    if (result.ok) {
       setPickup('');
       setDrop('');
       setTime('');
       setBikeDetails('');
       setPrice('');
+    } else {
+      setError(result.error ?? 'Could not publish your ride to Firestore. Please try again.');
     }
   };
 
@@ -82,7 +84,7 @@ export const HostPage: React.FC = () => {
       >
         <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0F9D58]/8 text-[#0B7A44] dark:text-emerald-300 text-[11px] font-semibold">
           <ShieldCheck className="w-4 h-4 shrink-0" />
-          <span>Your Name, Phone &amp; Face Photo attach automatically so riders recognise you.</span>
+          <span>Your Name, Google Email &amp; Phone attach automatically so riders can reach you.</span>
         </div>
 
         {/* Open Pickup Location */}
@@ -226,7 +228,7 @@ export const HostPage: React.FC = () => {
           {isSubmitting ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
-              Publishing to Google Sheets...
+              Publishing to Firestore...
             </>
           ) : (
             'Publish Live Ride'

@@ -144,7 +144,7 @@ export const HomePage: React.FC = () => {
           <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 mt-0.5 shrink-0" />
           <div className="flex-1 min-w-0 space-y-1.5">
             <p className="text-xs font-bold text-red-700 dark:text-red-300">
-              Could not load rides from Google Sheets
+              Could not load rides from Firebase Firestore
             </p>
             <p className="text-[11px] text-red-600/90 dark:text-red-300/80">{ridesError}</p>
             <button
@@ -166,10 +166,10 @@ export const HomePage: React.FC = () => {
             Loading live rides...
           </p>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Fetching latest posts from Google Sheets
+            Fetching latest posts from Firebase Firestore
           </p>
         </div>
-      ) : filteredRides.length === 0 ? (
+      ) : ridesError && filteredRides.length === 0 ? null : filteredRides.length === 0 ? (
         <div className="rounded-[20px] bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-800 p-8 text-center space-y-3">
           <span className="w-12 h-12 rounded-2xl bg-[#FF5722]/12 text-[#FF5722] flex items-center justify-center mx-auto">
             <Bike className="w-6 h-6" />

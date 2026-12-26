@@ -1,12 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, signInWithGoogle, signOutFirebase } from '../firebase';
 import {
-  bookRideInSheet,
+  bookRideInFirestore,
   fetchLiveRides,
-  postRideToSheet,
-  registerUserInSheet,
+  fetchUserProfileByUid,
+  postRideToFirestore,
+  registerUserInFirestore,
+  subscribeLiveRides,
   type PostRidePayload,
-} from '../services/sheetsApi';
+} from '../services/firestoreService';
+import { buildGuaranteedUserObject } from '../utils/firestoreHelpers';
 import type { AppMode, AppTab, LiveRide, ToastMessage, UserProfile } from '../types';
+import { isSafeImageUrl, isValidPhone, normalizePhone } from '../utils/validation';
 import {
   clearBiometricRecord,
   loadBiometricRecord,
@@ -29,18 +35,15 @@ function loadSavedUser(): UserProfile | null {
     const raw = window.localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<UserProfile>;
-    if (!parsed.name || !parsed.email || !parsed.phone) return null;
-    return {
-      id:
-        typeof parsed?.id === 'string' && parsed.id.trim()
-          ? parsed.id.trim()
-          : 'ID_' + Date.now(),
+    if (!parsed.name || !parsed.email) return null;
+    return buildGuaranteedUserObject({
+      id: parsed.id,
       name: parsed.name,
-      email: parsed.email.toLowerCase(),
-      phone: parsed.phone,
+      email: parsed.email,
+      phone: typeof parsed.phone === 'string' ? parsed.phone : '',
       photo: typeof parsed.photo === 'string' ? parsed.photo : '',
       verifiedAt: parsed.verifiedAt,
-    };
+    });
   } catch {
     return null;
   }
@@ -62,6 +65,7 @@ function loadPreferences(): PreferencesState {
 
 interface CampusRideContextValue {
   user: UserProfile | null;
+  authUid: string | null;
   biometricRecord: BiometricRecord | null;
   darkMode: boolean;
   toggleDarkMode: () => void;
@@ -83,17 +87,21 @@ interface CampusRideContextValue {
   closeBooking: () => void;
   sosOpen: boolean;
   setSosOpen: (open: boolean) => void;
-  signUpWithGmail: (
-    profile: UserProfile,
-    enableBiometric?: boolean
-  ) => Promise<{ ok: boolean; error?: string }>;
-  updateUserPhoto: (photo: string) => Promise<void>;
+  signInWithGoogleAccount: (options?: {
+    name?: string;
+    phone?: string;
+    enableBiometric?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  updateUserProfileDetails: (updates: {
+    name?: string;
+    phone?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   loginWithFingerprint: () => Promise<boolean>;
   enableFingerprintForCurrentUser: () => Promise<boolean>;
   forgetSavedBiometric: () => void;
-  logout: () => void;
-  publishRide: (input: PostRidePayload) => Promise<boolean>;
-  confirmBooking: (ride: LiveRide) => Promise<boolean>;
+  logout: () => Promise<void>;
+  publishRide: (input: PostRidePayload) => Promise<{ ok: boolean; error?: string }>;
+  confirmBooking: (ride: LiveRide) => Promise<{ ok: boolean; error?: string }>;
   myPostedRides: LiveRide[];
   myBookedRides: LiveRide[];
   toasts: ToastMessage[];
@@ -105,6 +113,7 @@ const CampusRideContext = createContext<CampusRideContextValue | null>(null);
 
 export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(loadSavedUser);
+  const [authUid, setAuthUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
   const [biometricRecord, setBiometricRecord] = useState<BiometricRecord | null>(loadBiometricRecord);
   const [prefs, setPrefs] = useState<PreferencesState>(loadPreferences);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -163,6 +172,14 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
+  // Track Firebase Auth UID changes (e.g., anonymous -> Google Sign-In -> signed out)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setAuthUid(firebaseUser?.uid ?? null);
+    });
+    return () => unsubscribe();
+  }, []);
+
   const refreshRides = useCallback(
     async (options?: { silent?: boolean }) => {
       if (!options?.silent) {
@@ -174,7 +191,9 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setRides(live);
       } catch (err) {
         const message =
-          err instanceof Error ? err.message : 'Unable to reach Google Sheets right now.';
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach Firebase Firestore right now.';
         setRidesError(message);
         if (!options?.silent) {
           pushToast(message, 'danger');
@@ -186,10 +205,25 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [pushToast]
   );
 
-  // Fetch live rides from Google Sheets on app load
+  // Subscribe to real-time live rides from Firebase Firestore whenever auth UID changes
   useEffect(() => {
-    void refreshRides();
-  }, [refreshRides]);
+    setIsLoadingRides(true);
+    setRidesError(null);
+    const unsubscribe = subscribeLiveRides(
+      (live) => {
+        setRides(live);
+        setRidesError(null);
+        setIsLoadingRides(false);
+      },
+      (message) => {
+        setRidesError(message);
+        setIsLoadingRides(false);
+      }
+    );
+    return () => {
+      unsubscribe();
+    };
+  }, [authUid]);
 
   const toggleDarkMode = useCallback(() => {
     setPrefs((prev) => ({ ...prev, darkMode: !prev.darkMode }));
@@ -204,17 +238,14 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
-  const setMode = useCallback(
-    (nextMode: AppMode) => {
-      setModeState(nextMode);
-      if (nextMode === 'host') {
-        setActiveTab('host');
-      } else {
-        setActiveTab('home');
-      }
-    },
-    []
-  );
+  const setMode = useCallback((nextMode: AppMode) => {
+    setModeState(nextMode);
+    if (nextMode === 'host') {
+      setActiveTab('host');
+    } else {
+      setActiveTab('home');
+    }
+  }, []);
 
   const toggleFavorite = useCallback(
     (rideId: string) => {
@@ -230,50 +261,83 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [pushToast]
   );
 
-  const signUpWithGmail = useCallback(
-    async (
-      profile: UserProfile,
-      enableBiometric = false
-    ): Promise<{ ok: boolean; error?: string }> => {
+  const signInWithGoogleAccount = useCallback(
+    async (options?: {
+      name?: string;
+      phone?: string;
+      enableBiometric?: boolean;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const cleanPhone = options?.phone ? normalizePhone(options.phone) : '';
+      if (cleanPhone && !isValidPhone(cleanPhone)) {
+        const error = 'Please enter a valid 10-digit phone number (or leave it blank for now).';
+        return { ok: false, error };
+      }
+
       setIsSubmitting(true);
       try {
-        const normalized: UserProfile = {
-          name: profile.name.trim(),
-          email: profile.email.trim().toLowerCase(),
-          phone: profile.phone.trim(),
-          photo: profile.photo,
-          verifiedAt: new Date().toISOString(),
-        };
+        const googleUser = await signInWithGoogle();
+        const existingProfile = await fetchUserProfileByUid(googleUser.uid);
 
-        const registration = await registerUserInSheet(normalized);
-        const safeUserObject: UserProfile = {
-          id:
-            registration?.id ||
-            registration?.raw?.id?.toString() ||
-            registration?.raw?.user?.id?.toString() ||
-            registration?.raw?.data?.id?.toString() ||
-            'ID_' + Date.now(),
-          name: registration?.user?.name || normalized.name,
-          email: registration?.user?.email || normalized.email,
-          phone: registration?.user?.phone || normalized.phone,
-          photo: registration?.user?.photo || normalized.photo,
-          verifiedAt: registration?.user?.verifiedAt || normalized.verifiedAt,
-        };
-        persistUser(safeUserObject);
-        const savedUser = safeUserObject;
+        const resolvedName =
+          options?.name?.trim() ||
+          googleUser.displayName?.trim() ||
+          existingProfile?.name?.trim() ||
+          googleUser.email?.split('@')[0] ||
+          'Rider';
 
-        if (enableBiometric) {
+        const resolvedEmail = (
+          googleUser.email ||
+          existingProfile?.email ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+
+        const resolvedPhone = cleanPhone || existingProfile?.phone || '';
+        const googlePhoto =
+          googleUser.photoURL && isSafeImageUrl(googleUser.photoURL)
+            ? googleUser.photoURL
+            : existingProfile?.photo || '';
+
+        const registration = await registerUserInFirestore(
+          {
+            id: googleUser.uid,
+            name: resolvedName,
+            email: resolvedEmail,
+            phone: resolvedPhone,
+            photo: googlePhoto,
+            verifiedAt: new Date().toISOString(),
+          },
+          googleUser.uid
+        );
+
+        const savedUser = buildGuaranteedUserObject(
+          {
+            id: googleUser.uid,
+            name: registration?.user?.name || resolvedName,
+            email: registration?.user?.email || resolvedEmail,
+            phone: registration?.user?.phone || resolvedPhone,
+            photo: registration?.user?.photo || googlePhoto,
+            verifiedAt: registration?.user?.verifiedAt,
+          },
+          googleUser.uid
+        );
+
+        persistUser(savedUser);
+        setAuthUid(googleUser.uid);
+
+        if (options?.enableBiometric) {
           try {
             const record = await registerBiometricCredential(savedUser);
             setBiometricRecord(record);
-            pushToast('Account saved & Fingerprint quick login enabled!', 'success');
+            pushToast(`Signed in as ${savedUser.name} & Fingerprint login enabled!`, 'success');
           } catch (bioErr) {
             const bioMsg =
               bioErr instanceof Error ? bioErr.message : 'Biometric setup skipped.';
-            pushToast(`Signed in! (${bioMsg})`, 'info');
+            pushToast(`Welcome, ${savedUser.name}! (${bioMsg})`, 'info');
           }
         } else {
-          pushToast(`Welcome, ${savedUser.name}! Profile saved to Google Sheets.`, 'success');
+          pushToast(`Welcome, ${savedUser.name}!`, 'success');
         }
 
         setActiveTab('home');
@@ -283,7 +347,7 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const msg =
           err instanceof Error
             ? err.message
-            : 'Could not save your account to Google Sheets. Check connection and retry.';
+            : 'Could not complete Google Sign-In. Please try again.';
         pushToast(msg, 'danger');
         return { ok: false, error: msg };
       } finally {
@@ -293,21 +357,41 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [persistUser, pushToast, refreshRides]
   );
 
-  const updateUserPhoto = useCallback(
-    async (photo: string) => {
-      if (!user) return;
-      const updated: UserProfile = { ...user, photo };
+  const updateUserProfileDetails = useCallback(
+    async (updates: { name?: string; phone?: string }): Promise<{ ok: boolean; error?: string }> => {
+      if (!user) {
+        return { ok: false, error: 'Please sign in first.' };
+      }
+      const nextName = (updates.name ?? user.name).trim();
+      if (nextName.length < 2) {
+        return { ok: false, error: 'Please enter a valid full name.' };
+      }
+      const nextPhone =
+        updates.phone !== undefined ? normalizePhone(updates.phone) : user.phone;
+      if (nextPhone && !isValidPhone(nextPhone)) {
+        return { ok: false, error: 'Please enter a valid 10-digit phone number.' };
+      }
+
+      const updated = buildGuaranteedUserObject(
+        {
+          ...user,
+          name: nextName,
+          phone: nextPhone,
+        },
+        auth.currentUser?.uid ?? user.id
+      );
+
       setIsSubmitting(true);
       try {
-        const res = await registerUserInSheet(updated);
-        persistUser({ ...updated, id: updated?.id || res?.id || 'ID_' + Date.now() });
+        const res = await registerUserInFirestore(updated, auth.currentUser?.uid ?? user.id);
+        persistUser(buildGuaranteedUserObject(updated, res?.id));
         setBiometricRecord(loadBiometricRecord());
-        pushToast('Face photo updated!', 'success');
+        pushToast('Profile updated!', 'success');
+        return { ok: true };
       } catch (err) {
-        // Still update local session so user sees their photo immediately, while reporting sync error
-        persistUser(updated);
-        const msg = err instanceof Error ? err.message : 'Photo saved locally; sync failed.';
-        pushToast(msg, 'warning');
+        const msg = err instanceof Error ? err.message : 'Could not update profile in Firestore.';
+        pushToast(msg, 'danger');
+        return { ok: false, error: msg };
       } finally {
         setIsSubmitting(false);
       }
@@ -343,7 +427,7 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return true;
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Fingerprint login failed. Sign in with Gmail.';
+        err instanceof Error ? err.message : 'Fingerprint login failed. Use Google Sign-In.';
       pushToast(msg, 'warning');
       return false;
     } finally {
@@ -357,7 +441,8 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     pushToast('Saved fingerprint removed from this device.', 'info');
   }, [pushToast]);
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    await signOutFirebase();
     persistUser(null);
     setBookingRide(null);
     setActiveTab('home');
@@ -367,58 +452,63 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, [persistUser, pushToast]);
 
   const publishRide = useCallback(
-    async (input: PostRidePayload): Promise<boolean> => {
+    async (input: PostRidePayload): Promise<{ ok: boolean; error?: string }> => {
       if (!user) {
-        pushToast('Please sign in first to post a ride.', 'warning');
-        return false;
+        const msg = 'Please sign in with Google first to post a ride.';
+        pushToast(msg, 'warning');
+        return { ok: false, error: msg };
       }
       setIsSubmitting(true);
       try {
-        await postRideToSheet(input, user);
+        const result = await postRideToFirestore(input, user);
+        setRides((prev) =>
+          prev.some((item) => item.id === result.id) ? prev : [result.ride, ...prev]
+        );
+        setRidesError(null);
         pushToast(`Ride posted: ${input.pickup} → ${input.drop}!`, 'success');
-        await refreshRides();
         setActiveTab('home');
-        return true;
+        return { ok: true };
       } catch (err) {
         const msg =
-          err instanceof Error ? err.message : 'Could not post ride to Google Sheets.';
+          err instanceof Error ? err.message : 'Could not post ride to Firestore.';
         pushToast(msg, 'danger');
-        return false;
+        return { ok: false, error: msg };
       } finally {
         setIsSubmitting(false);
       }
     },
-    [pushToast, refreshRides, user]
+    [pushToast, user]
   );
 
   const confirmBooking = useCallback(
-    async (ride: LiveRide): Promise<boolean> => {
+    async (ride: LiveRide): Promise<{ ok: boolean; error?: string }> => {
       if (!user) {
-        pushToast('Please sign in first to book a ride.', 'warning');
-        return false;
+        const msg = 'Please sign in with Google first to book a ride.';
+        pushToast(msg, 'warning');
+        return { ok: false, error: msg };
       }
       if (ride.riderEmail && ride.riderEmail.toLowerCase() === user.email.toLowerCase()) {
-        pushToast('You cannot book your own posted ride.', 'warning');
-        return false;
+        const msg = 'You cannot book your own posted ride.';
+        pushToast(msg, 'warning');
+        return { ok: false, error: msg };
       }
       setIsSubmitting(true);
       try {
-        await bookRideInSheet(ride, user);
+        await bookRideInFirestore(ride, user);
         setBookingRide(null);
         pushToast(`Booking confirmed with ${ride.riderName}!`, 'success');
-        await refreshRides();
         setActiveTab('rides');
-        return true;
+        return { ok: true };
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : 'Booking failed. Please try again.';
         pushToast(msg, 'danger');
-        return false;
+        return { ok: false, error: msg };
       } finally {
         setIsSubmitting(false);
       }
     },
-    [pushToast, refreshRides, user]
+    [pushToast, user]
   );
 
   const myPostedRides = useMemo(() => {
@@ -435,6 +525,7 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const value: CampusRideContextValue = {
     user,
+    authUid,
     biometricRecord,
     darkMode: prefs.darkMode,
     toggleDarkMode,
@@ -456,8 +547,8 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     closeBooking: () => setBookingRide(null),
     sosOpen,
     setSosOpen,
-    signUpWithGmail,
-    updateUserPhoto,
+    signInWithGoogleAccount,
+    updateUserProfileDetails,
     loginWithFingerprint,
     enableFingerprintForCurrentUser,
     forgetSavedBiometric,

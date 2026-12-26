@@ -1,8 +1,8 @@
 export interface SignupValidationInput {
   name: string;
   email: string;
-  phone: string;
-  photo: string;
+  phone?: string;
+  photo?: string;
 }
 
 export interface RidePostValidationInput {
@@ -16,6 +16,11 @@ export interface RidePostValidationInput {
 export function isValidGmail(email: string): boolean {
   const cleaned = email.trim().toLowerCase();
   return /^[^\s@]+@gmail\.com$/.test(cleaned);
+}
+
+export function isValidEmail(email: string): boolean {
+  const cleaned = email.trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned);
 }
 
 export function normalizePhone(phone: string): string {
@@ -43,19 +48,26 @@ export function isSafeImageUrl(value?: string | null): boolean {
 
 export function validateSignupInput(
   input: SignupValidationInput,
-  requirePhoto = true
+  options?: { requirePhoto?: boolean; requirePhone?: boolean }
 ): { valid: boolean; error?: string } {
+  const requirePhoto = options?.requirePhoto ?? false;
+  const requirePhone = options?.requirePhone ?? false;
+
   if (input.name.trim().length < 2) {
     return { valid: false, error: 'Please enter your full name.' };
   }
-  if (!isValidGmail(input.email)) {
-    return { valid: false, error: 'Please enter a valid @gmail.com address.' };
+  if (!isValidEmail(input.email)) {
+    return { valid: false, error: 'Please enter a valid email address.' };
   }
-  if (!isValidPhone(input.phone)) {
+  const phoneVal = input.phone?.trim() ?? '';
+  if (requirePhone && !isValidPhone(phoneVal)) {
+    return { valid: false, error: 'Please enter a valid 10-digit phone number.' };
+  }
+  if (phoneVal && !isValidPhone(phoneVal)) {
     return { valid: false, error: 'Please enter a valid 10-digit phone number.' };
   }
   if (requirePhoto && !isSafeImageUrl(input.photo)) {
-    return { valid: false, error: 'Please capture or upload a clear face photo.' };
+    return { valid: false, error: 'Please provide a valid photo URL.' };
   }
   return { valid: true };
 }
