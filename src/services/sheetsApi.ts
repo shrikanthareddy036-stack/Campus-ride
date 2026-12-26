@@ -14,7 +14,7 @@ export interface SheetsPostPayloadData {
 }
 
 export interface SheetsPostResult {
-  status: 'success' | 'error';
+  status?: 'success' | 'error';
   id?: string | number;
   row?: unknown[];
   user?: SheetsPostPayloadData;
@@ -29,33 +29,28 @@ export interface RegisteredUserResult {
 }
 
 export function generateFallbackUserId(): string {
-  return `USR-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
+  return 'ID_' + Date.now();
 }
 
 export function extractResponseId(result: unknown): string {
   if (!result || typeof result !== 'object') return '';
-  const obj = result as Record<string, unknown>;
-  const dataObj =
-    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
-      ? (obj.data as Record<string, unknown>)
-      : undefined;
+  const obj = result as SheetsPostResult;
   const userObj =
-    obj.user && typeof obj.user === 'object' && !Array.isArray(obj.user)
-      ? (obj.user as Record<string, unknown>)
-      : undefined;
+    obj?.user && typeof obj.user === 'object' && !Array.isArray(obj.user) ? obj.user : undefined;
+  const dataObj =
+    obj?.data && typeof obj.data === 'object' && !Array.isArray(obj.data) ? obj.data : undefined;
   const rowFirst =
-    Array.isArray(obj.row) && obj.row.length > 0 && obj.row[0] !== undefined && obj.row[0] !== null
+    Array.isArray(obj?.row) && obj.row.length > 0 && obj.row[0] !== undefined && obj.row[0] !== null
       ? obj.row[0]
       : undefined;
 
-  const candidate = obj.id ?? dataObj?.id ?? userObj?.id ?? rowFirst;
+  const candidate = obj?.id ?? userObj?.id ?? dataObj?.id ?? rowFirst;
   if (candidate === undefined || candidate === null) return '';
   return String(candidate).trim();
 }
 
 export function parsePostResponse(text: string): SheetsPostResult {
   const trimmed = (text ?? '').trim();
-  // Empty response (e.g., no-cors / opaque redirect / silent Apps Script response)
   if (!trimmed) {
     return { status: 'success' };
   }
@@ -76,7 +71,7 @@ export function parsePostResponse(text: string): SheetsPostResult {
   const result = parsed as SheetsPostResult;
   if (result?.status === 'error') {
     throw new Error(
-      typeof result.message === 'string' && result.message.trim()
+      typeof result?.message === 'string' && result.message.trim()
         ? result.message.trim()
         : 'Could not save to Google Sheets. Please try again.'
     );
@@ -94,11 +89,6 @@ async function postToSheets(payload: Record<string, unknown>): Promise<SheetsPos
     },
     body: JSON.stringify(payload),
   });
-
-  // Opaque response (e.g. if browser/proxy returned no-cors) cannot be read; treat safely
-  if (response.type === 'opaque') {
-    return { status: 'success' };
-  }
 
   if (!response.ok) {
     throw new Error(`Server responded with status ${response.status}. Please try again.`);
@@ -130,27 +120,50 @@ export async function fetchLiveRides(): Promise<LiveRide[]> {
 }
 
 export async function registerUserInSheet(user: UserProfile): Promise<RegisteredUserResult> {
-  const userData: Record<string, unknown> = {
-    action: 'register',
-    type: 'user',
+  const now = new Date().toISOString();
+  const initialId = user?.id?.trim() || generateFallbackUserId();
+
+  const userRecord = {
+    id: initialId,
     name: user.name.trim(),
     email: user.email.trim().toLowerCase(),
     phone: user.phone.trim(),
     photo: user.photo,
-    createdAt: new Date().toISOString(),
+    createdAt: now,
   };
 
-  if (user.id && user.id.trim()) {
-    userData.id = user.id.trim();
-  }
-
+  // Send both top-level fields and nested `data`/`user` objects so Apps Script
+  // handlers reading either `payload.id`, `payload.data.id`, or `payload.user.id`
+  // never crash with "Cannot read properties of undefined (reading 'id')".
   const result = await postToSheets({
     sheet: 'Users',
-    ...userData,
+    action: 'register',
+    type: 'user',
+    ...userRecord,
+    user: userRecord,
+    data: userRecord,
   });
 
-  const serverId = extractResponseId(result);
-  const userId = serverId || user.id?.trim() || generateFallbackUserId();
+  // Stop immediately on explicit error (already thrown in parsePostResponse, double-guarded here)
+  if (result?.status === 'error') {
+    throw new Error(
+      typeof result?.message === 'string' && result.message.trim()
+        ? result.message.trim()
+        : 'Could not save your account to Google Sheets.'
+    );
+  }
+
+  const resolvedId =
+    extractResponseId(result) ||
+    (result?.id !== undefined && result?.id !== null ? String(result.id).trim() : '') ||
+    (result?.user?.id !== undefined && result?.user?.id !== null
+      ? String(result.user.id).trim()
+      : '') ||
+    (result?.data?.id !== undefined && result?.data?.id !== null
+      ? String(result.data.id).trim()
+      : '') ||
+    initialId ||
+    generateFallbackUserId();
 
   const source =
     result?.data && typeof result.data === 'object' && !Array.isArray(result.data)
@@ -159,28 +172,30 @@ export async function registerUserInSheet(user: UserProfile): Promise<Registered
         ? result.user
         : undefined;
 
+  const userObject: UserProfile = {
+    id: resolvedId,
+    name:
+      typeof source?.name === 'string' && source.name.trim()
+        ? source.name.trim()
+        : userRecord.name,
+    email:
+      typeof source?.email === 'string' && source.email.trim()
+        ? source.email.trim().toLowerCase()
+        : userRecord.email,
+    phone:
+      typeof source?.phone === 'string' && source.phone.trim()
+        ? source.phone.trim()
+        : userRecord.phone,
+    photo:
+      typeof source?.photo === 'string' && source.photo.trim()
+        ? source.photo.trim()
+        : userRecord.photo,
+    verifiedAt: user?.verifiedAt ?? now,
+  };
+
   return {
-    id: userId,
-    user: {
-      id: userId,
-      name:
-        typeof source?.name === 'string' && source.name.trim()
-          ? source.name.trim()
-          : (userData.name as string),
-      email:
-        typeof source?.email === 'string' && source.email.trim()
-          ? source.email.trim().toLowerCase()
-          : (userData.email as string),
-      phone:
-        typeof source?.phone === 'string' && source.phone.trim()
-          ? source.phone.trim()
-          : (userData.phone as string),
-      photo:
-        typeof source?.photo === 'string' && source.photo.trim()
-          ? source.photo.trim()
-          : (userData.photo as string),
-      verifiedAt: user.verifiedAt ?? (userData.createdAt as string),
-    },
+    id: resolvedId,
+    user: userObject,
     raw: result,
   };
 }
@@ -200,10 +215,7 @@ export async function postRideToSheet(
   user: UserProfile
 ): Promise<SheetsPostResult> {
   const rideId = `RIDE-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
-  return postToSheets({
-    sheet: 'Rides',
-    action: 'postRide',
-    type: 'ride',
+  const rideRecord = {
     id: rideId,
     pickup: input.pickup.trim(),
     drop: input.drop.trim(),
@@ -212,12 +224,21 @@ export async function postRideToSheet(
     category: input.category,
     helmetIncluded: input.helmetIncluded ? 'Yes' : 'No',
     price: Math.round(input.price),
+    riderId: user?.id ?? '',
     riderName: user.name.trim(),
     riderEmail: user.email.trim().toLowerCase(),
     riderPhone: user.phone.trim(),
     riderPhoto: user.photo,
     status: 'available',
     createdAt: new Date().toISOString(),
+  };
+
+  return postToSheets({
+    sheet: 'Rides',
+    action: 'postRide',
+    type: 'ride',
+    ...rideRecord,
+    data: rideRecord,
   });
 }
 
@@ -225,12 +246,10 @@ export async function bookRideInSheet(
   ride: LiveRide,
   passenger: UserProfile
 ): Promise<SheetsPostResult> {
-  return postToSheets({
-    sheet: 'Rides',
-    action: 'bookRide',
-    type: 'booking',
-    rideId: ride.id,
-    id: ride.id,
+  const rideId = ride?.id ?? `RIDE-${Date.now()}`;
+  const bookingRecord = {
+    rideId,
+    id: rideId,
     pickup: ride.pickup,
     drop: ride.drop,
     time: ride.time,
@@ -242,11 +261,20 @@ export async function bookRideInSheet(
     riderEmail: ride.riderEmail,
     riderPhone: ride.riderPhone,
     riderPhoto: ride.riderPhoto,
+    passengerId: passenger?.id ?? '',
     passengerName: passenger.name.trim(),
     passengerEmail: passenger.email.trim().toLowerCase(),
     passengerPhone: passenger.phone.trim(),
     passengerPhoto: passenger.photo,
     status: 'booked',
     bookedAt: new Date().toISOString(),
+  };
+
+  return postToSheets({
+    sheet: 'Rides',
+    action: 'bookRide',
+    type: 'booking',
+    ...bookingRecord,
+    data: bookingRecord,
   });
 }

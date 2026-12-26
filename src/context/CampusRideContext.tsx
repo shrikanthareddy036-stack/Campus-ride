@@ -31,7 +31,10 @@ function loadSavedUser(): UserProfile | null {
     const parsed = JSON.parse(raw) as Partial<UserProfile>;
     if (!parsed.name || !parsed.email || !parsed.phone) return null;
     return {
-      id: typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : undefined,
+      id:
+        typeof parsed?.id === 'string' && parsed.id.trim()
+          ? parsed.id.trim()
+          : 'ID_' + Date.now(),
       name: parsed.name,
       email: parsed.email.toLowerCase(),
       phone: parsed.phone,
@@ -243,13 +246,21 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         };
 
         const registration = await registerUserInSheet(normalized);
-        const userId = registration?.id || `USR-${Date.now()}`;
-
-        const savedUser: UserProfile = {
-          ...(registration?.user ?? normalized),
-          id: userId,
+        const safeUserObject: UserProfile = {
+          id:
+            registration?.id ||
+            registration?.raw?.id?.toString() ||
+            registration?.raw?.user?.id?.toString() ||
+            registration?.raw?.data?.id?.toString() ||
+            'ID_' + Date.now(),
+          name: registration?.user?.name || normalized.name,
+          email: registration?.user?.email || normalized.email,
+          phone: registration?.user?.phone || normalized.phone,
+          photo: registration?.user?.photo || normalized.photo,
+          verifiedAt: registration?.user?.verifiedAt || normalized.verifiedAt,
         };
-        persistUser(savedUser);
+        persistUser(safeUserObject);
+        const savedUser = safeUserObject;
 
         if (enableBiometric) {
           try {
@@ -289,7 +300,7 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setIsSubmitting(true);
       try {
         const res = await registerUserInSheet(updated);
-        persistUser({ ...updated, id: updated.id || res.id });
+        persistUser({ ...updated, id: updated?.id || res?.id || 'ID_' + Date.now() });
         setBiometricRecord(loadBiometricRecord());
         pushToast('Face photo updated!', 'success');
       } catch (err) {
