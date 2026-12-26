@@ -31,6 +31,7 @@ function loadSavedUser(): UserProfile | null {
     const parsed = JSON.parse(raw) as Partial<UserProfile>;
     if (!parsed.name || !parsed.email || !parsed.phone) return null;
     return {
+      id: typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : undefined,
       name: parsed.name,
       email: parsed.email.toLowerCase(),
       phone: parsed.phone,
@@ -79,7 +80,10 @@ interface CampusRideContextValue {
   closeBooking: () => void;
   sosOpen: boolean;
   setSosOpen: (open: boolean) => void;
-  signUpWithGmail: (profile: UserProfile, enableBiometric?: boolean) => Promise<boolean>;
+  signUpWithGmail: (
+    profile: UserProfile,
+    enableBiometric?: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
   updateUserPhoto: (photo: string) => Promise<void>;
   loginWithFingerprint: () => Promise<boolean>;
   enableFingerprintForCurrentUser: () => Promise<boolean>;
@@ -224,7 +228,10 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   );
 
   const signUpWithGmail = useCallback(
-    async (profile: UserProfile, enableBiometric = false): Promise<boolean> => {
+    async (
+      profile: UserProfile,
+      enableBiometric = false
+    ): Promise<{ ok: boolean; error?: string }> => {
       setIsSubmitting(true);
       try {
         const normalized: UserProfile = {
@@ -235,12 +242,23 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           verifiedAt: new Date().toISOString(),
         };
 
-        await registerUserInSheet(normalized);
-        persistUser(normalized);
+        const registration = await registerUserInSheet(normalized);
+        const userId = registration?.id;
+        if (!userId) {
+          const missingMsg = 'Sign-up failed: user ID was missing from server response.';
+          pushToast(missingMsg, 'danger');
+          return { ok: false, error: missingMsg };
+        }
+
+        const savedUser: UserProfile = {
+          ...registration.user,
+          id: userId,
+        };
+        persistUser(savedUser);
 
         if (enableBiometric) {
           try {
-            const record = await registerBiometricCredential(normalized);
+            const record = await registerBiometricCredential(savedUser);
             setBiometricRecord(record);
             pushToast('Account saved & Fingerprint quick login enabled!', 'success');
           } catch (bioErr) {
@@ -249,19 +267,19 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             pushToast(`Signed in! (${bioMsg})`, 'info');
           }
         } else {
-          pushToast(`Welcome, ${normalized.name}! Profile saved to Google Sheets.`, 'success');
+          pushToast(`Welcome, ${savedUser.name}! Profile saved to Google Sheets.`, 'success');
         }
 
         setActiveTab('home');
         void refreshRides({ silent: true });
-        return true;
+        return { ok: true };
       } catch (err) {
         const msg =
           err instanceof Error
             ? err.message
             : 'Could not save your account to Google Sheets. Check connection and retry.';
         pushToast(msg, 'danger');
-        return false;
+        return { ok: false, error: msg };
       } finally {
         setIsSubmitting(false);
       }
@@ -275,8 +293,8 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const updated: UserProfile = { ...user, photo };
       setIsSubmitting(true);
       try {
-        await registerUserInSheet(updated);
-        persistUser(updated);
+        const res = await registerUserInSheet(updated);
+        persistUser({ ...updated, id: updated.id || res.id });
         setBiometricRecord(loadBiometricRecord());
         pushToast('Face photo updated!', 'success');
       } catch (err) {

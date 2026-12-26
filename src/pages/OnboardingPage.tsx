@@ -84,7 +84,7 @@ export const OnboardingPage: React.FC = () => {
       return;
     }
 
-    await signUpWithGmail(
+    const result = await signUpWithGmail(
       {
         name: name.trim(),
         email: email.trim().toLowerCase(),
@@ -93,6 +93,10 @@ export const OnboardingPage: React.FC = () => {
       },
       biometricSupported && enableBiometric
     );
+
+    if (!result.ok) {
+      setError(result.error ?? 'Could not complete sign-up. Please try again.');
+    }
   };
 
   const handleFingerprintLogin = async () => {

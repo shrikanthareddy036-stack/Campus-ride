@@ -7,6 +7,7 @@ export type VehicleCategory = 'cycle' | 'ecycle' | 'scooter' | 'bike';
 export type RideStatus = 'available' | 'booked' | 'completed' | 'cancelled';
 
 export interface UserProfile {
+  id?: string;
   name: string;
   email: string; // Standard @gmail.com address
   phone: string;

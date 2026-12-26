@@ -4,10 +4,65 @@ import { parseSheetsResponse } from '../utils/rides';
 export const SHEETS_API_URL =
   'https://script.google.com/macros/s/AKfycbzwd82trbNV4JwSqlbFZDRwHr7xbrSWIMBKCu_cPYeLC9X8NV_IF_rvUFcy_97xQEMY/exec';
 
+export interface SheetsPostPayloadData {
+  id?: string | number;
+  [key: string]: unknown;
+}
+
 export interface SheetsPostResult {
   status: 'success' | 'error';
+  id?: string | number;
+  user?: SheetsPostPayloadData;
+  data?: SheetsPostPayloadData;
   message?: string;
-  data?: unknown;
+}
+
+export interface RegisteredUserResult {
+  id: string;
+  user: UserProfile;
+  raw: SheetsPostResult;
+}
+
+export function extractResponseId(result: unknown): string {
+  if (!result || typeof result !== 'object') return '';
+  const obj = result as Record<string, unknown>;
+  const userObj =
+    obj.user && typeof obj.user === 'object' ? (obj.user as Record<string, unknown>) : undefined;
+  const dataObj =
+    obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : undefined;
+
+  const candidate = obj.id ?? userObj?.id ?? dataObj?.id;
+  if (candidate === undefined || candidate === null) return '';
+  return String(candidate).trim();
+}
+
+export function parsePostResponse(text: string): SheetsPostResult {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error('Empty response received from Google Sheets. Please try again.');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error('Unexpected response format from Google Sheets. Please check your Apps Script deployment.');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid response payload received from Google Sheets.');
+  }
+
+  const result = parsed as SheetsPostResult;
+  if (result.status === 'error') {
+    throw new Error(
+      typeof result.message === 'string' && result.message.trim()
+        ? result.message.trim()
+        : 'Could not save to Google Sheets. Please try again.'
+    );
+  }
+
+  return result;
 }
 
 async function postToSheets(payload: Record<string, unknown>): Promise<SheetsPostResult> {
@@ -25,23 +80,7 @@ async function postToSheets(payload: Record<string, unknown>): Promise<SheetsPos
   }
 
   const text = await response.text();
-  if (!text.trim()) {
-    return { status: 'success' };
-  }
-
-  try {
-    const parsed = JSON.parse(text) as SheetsPostResult;
-    if (parsed && parsed.status === 'error') {
-      throw new Error(parsed.message || 'Could not save to Google Sheets.');
-    }
-    return parsed;
-  } catch (err) {
-    if (err instanceof Error && err.message && !err.message.startsWith('Unexpected token')) {
-      throw err;
-    }
-    // Apps Script sometimes returns plain text on success redirects
-    return { status: 'success', message: 'Saved successfully.' };
-  }
+  return parsePostResponse(text);
 }
 
 export async function fetchLiveRides(): Promise<LiveRide[]> {
@@ -55,21 +94,63 @@ export async function fetchLiveRides(): Promise<LiveRide[]> {
     throw new Error(`Could not load live rides (HTTP ${response.status}).`);
   }
 
-  const payload = (await response.json()) as unknown;
+  const text = await response.text();
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error('Could not parse live rides response from Google Sheets.');
+  }
   return parseSheetsResponse(payload);
 }
 
-export async function registerUserInSheet(user: UserProfile): Promise<SheetsPostResult> {
-  return postToSheets({
+export async function registerUserInSheet(user: UserProfile): Promise<RegisteredUserResult> {
+  const userData = {
     action: 'register',
     type: 'user',
-    sheet: 'Users',
     name: user.name.trim(),
     email: user.email.trim().toLowerCase(),
     phone: user.phone.trim(),
     photo: user.photo,
     createdAt: new Date().toISOString(),
+  };
+
+  const result = await postToSheets({
+    sheet: 'Users',
+    ...userData,
   });
+
+  const userId = extractResponseId(result);
+  if (!userId) {
+    throw new Error(
+      result.message || 'Sign-up succeeded but no user ID was returned by the server. Please try again.'
+    );
+  }
+
+  return {
+    id: userId,
+    user: {
+      id: userId,
+      name:
+        typeof result?.user?.name === 'string' && result.user.name.trim()
+          ? result.user.name.trim()
+          : userData.name,
+      email:
+        typeof result?.user?.email === 'string' && result.user.email.trim()
+          ? result.user.email.trim().toLowerCase()
+          : userData.email,
+      phone:
+        typeof result?.user?.phone === 'string' && result.user.phone.trim()
+          ? result.user.phone.trim()
+          : userData.phone,
+      photo:
+        typeof result?.user?.photo === 'string' && result.user.photo.trim()
+          ? result.user.photo.trim()
+          : userData.photo,
+      verifiedAt: user.verifiedAt ?? userData.createdAt,
+    },
+    raw: result,
+  };
 }
 
 export interface PostRidePayload {
@@ -88,9 +169,9 @@ export async function postRideToSheet(
 ): Promise<SheetsPostResult> {
   const rideId = `RIDE-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
   return postToSheets({
+    sheet: 'Rides',
     action: 'postRide',
     type: 'ride',
-    sheet: 'Rides',
     id: rideId,
     pickup: input.pickup.trim(),
     drop: input.drop.trim(),
@@ -113,9 +194,9 @@ export async function bookRideInSheet(
   passenger: UserProfile
 ): Promise<SheetsPostResult> {
   return postToSheets({
+    sheet: 'Rides',
     action: 'bookRide',
     type: 'booking',
-    sheet: 'Rides',
     rideId: ride.id,
     id: ride.id,
     pickup: ride.pickup,
