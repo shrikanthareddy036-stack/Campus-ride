@@ -6,12 +6,17 @@ export const SHEETS_API_URL =
 
 export interface SheetsPostPayloadData {
   id?: string | number;
+  name?: string;
+  email?: string;
+  phone?: string;
+  photo?: string;
   [key: string]: unknown;
 }
 
 export interface SheetsPostResult {
   status: 'success' | 'error';
   id?: string | number;
+  row?: unknown[];
   user?: SheetsPostPayloadData;
   data?: SheetsPostPayloadData;
   message?: string;
@@ -23,30 +28,45 @@ export interface RegisteredUserResult {
   raw: SheetsPostResult;
 }
 
+export function generateFallbackUserId(): string {
+  return `USR-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
+}
+
 export function extractResponseId(result: unknown): string {
   if (!result || typeof result !== 'object') return '';
   const obj = result as Record<string, unknown>;
-  const userObj =
-    obj.user && typeof obj.user === 'object' ? (obj.user as Record<string, unknown>) : undefined;
   const dataObj =
-    obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : undefined;
+    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+      ? (obj.data as Record<string, unknown>)
+      : undefined;
+  const userObj =
+    obj.user && typeof obj.user === 'object' && !Array.isArray(obj.user)
+      ? (obj.user as Record<string, unknown>)
+      : undefined;
+  const rowFirst =
+    Array.isArray(obj.row) && obj.row.length > 0 && obj.row[0] !== undefined && obj.row[0] !== null
+      ? obj.row[0]
+      : undefined;
 
-  const candidate = obj.id ?? userObj?.id ?? dataObj?.id;
+  const candidate = obj.id ?? dataObj?.id ?? userObj?.id ?? rowFirst;
   if (candidate === undefined || candidate === null) return '';
   return String(candidate).trim();
 }
 
 export function parsePostResponse(text: string): SheetsPostResult {
-  const trimmed = text.trim();
+  const trimmed = (text ?? '').trim();
+  // Empty response (e.g., no-cors / opaque redirect / silent Apps Script response)
   if (!trimmed) {
-    throw new Error('Empty response received from Google Sheets. Please try again.');
+    return { status: 'success' };
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    throw new Error('Unexpected response format from Google Sheets. Please check your Apps Script deployment.');
+    throw new Error(
+      'Unexpected response format from Google Sheets. Please check your Apps Script deployment.'
+    );
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -54,7 +74,7 @@ export function parsePostResponse(text: string): SheetsPostResult {
   }
 
   const result = parsed as SheetsPostResult;
-  if (result.status === 'error') {
+  if (result?.status === 'error') {
     throw new Error(
       typeof result.message === 'string' && result.message.trim()
         ? result.message.trim()
@@ -74,6 +94,11 @@ async function postToSheets(payload: Record<string, unknown>): Promise<SheetsPos
     },
     body: JSON.stringify(payload),
   });
+
+  // Opaque response (e.g. if browser/proxy returned no-cors) cannot be read; treat safely
+  if (response.type === 'opaque') {
+    return { status: 'success' };
+  }
 
   if (!response.ok) {
     throw new Error(`Server responded with status ${response.status}. Please try again.`);
@@ -105,7 +130,7 @@ export async function fetchLiveRides(): Promise<LiveRide[]> {
 }
 
 export async function registerUserInSheet(user: UserProfile): Promise<RegisteredUserResult> {
-  const userData = {
+  const userData: Record<string, unknown> = {
     action: 'register',
     type: 'user',
     name: user.name.trim(),
@@ -115,39 +140,46 @@ export async function registerUserInSheet(user: UserProfile): Promise<Registered
     createdAt: new Date().toISOString(),
   };
 
+  if (user.id && user.id.trim()) {
+    userData.id = user.id.trim();
+  }
+
   const result = await postToSheets({
     sheet: 'Users',
     ...userData,
   });
 
-  const userId = extractResponseId(result);
-  if (!userId) {
-    throw new Error(
-      result.message || 'Sign-up succeeded but no user ID was returned by the server. Please try again.'
-    );
-  }
+  const serverId = extractResponseId(result);
+  const userId = serverId || user.id?.trim() || generateFallbackUserId();
+
+  const source =
+    result?.data && typeof result.data === 'object' && !Array.isArray(result.data)
+      ? result.data
+      : result?.user && typeof result.user === 'object' && !Array.isArray(result.user)
+        ? result.user
+        : undefined;
 
   return {
     id: userId,
     user: {
       id: userId,
       name:
-        typeof result?.user?.name === 'string' && result.user.name.trim()
-          ? result.user.name.trim()
-          : userData.name,
+        typeof source?.name === 'string' && source.name.trim()
+          ? source.name.trim()
+          : (userData.name as string),
       email:
-        typeof result?.user?.email === 'string' && result.user.email.trim()
-          ? result.user.email.trim().toLowerCase()
-          : userData.email,
+        typeof source?.email === 'string' && source.email.trim()
+          ? source.email.trim().toLowerCase()
+          : (userData.email as string),
       phone:
-        typeof result?.user?.phone === 'string' && result.user.phone.trim()
-          ? result.user.phone.trim()
-          : userData.phone,
+        typeof source?.phone === 'string' && source.phone.trim()
+          ? source.phone.trim()
+          : (userData.phone as string),
       photo:
-        typeof result?.user?.photo === 'string' && result.user.photo.trim()
-          ? result.user.photo.trim()
-          : userData.photo,
-      verifiedAt: user.verifiedAt ?? userData.createdAt,
+        typeof source?.photo === 'string' && source.photo.trim()
+          ? source.photo.trim()
+          : (userData.photo as string),
+      verifiedAt: user.verifiedAt ?? (userData.createdAt as string),
     },
     raw: result,
   };

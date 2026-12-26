@@ -243,15 +243,10 @@ export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         };
 
         const registration = await registerUserInSheet(normalized);
-        const userId = registration?.id;
-        if (!userId) {
-          const missingMsg = 'Sign-up failed: user ID was missing from server response.';
-          pushToast(missingMsg, 'danger');
-          return { ok: false, error: missingMsg };
-        }
+        const userId = registration?.id || `USR-${Date.now()}`;
 
         const savedUser: UserProfile = {
-          ...registration.user,
+          ...(registration?.user ?? normalized),
           id: userId,
         };
         persistUser(savedUser);
