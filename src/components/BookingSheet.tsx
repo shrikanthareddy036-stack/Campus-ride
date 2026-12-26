@@ -1,84 +1,54 @@
-import React, { useMemo, useState } from 'react';
-import { Check, ChevronRight, ShieldCheck, Tag, Wallet, X } from 'lucide-react';
+import React from 'react';
+import {
+  ArrowRight,
+  BadgeCheck,
+  Bike,
+  Clock,
+  Loader2,
+  MapPin,
+  Phone,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { useCampusRide } from '../context/CampusRideContext';
-import type { BookingDurationKey } from '../types';
-import { calculateFareBreakdown, DURATION_OPTIONS } from '../utils/fare';
-import { VehicleArtwork } from './VehicleArtwork';
+import { formatInr } from '../utils/fare';
+import { UserAvatar } from './UserAvatar';
 
 export const BookingSheet: React.FC = () => {
-  const { bookingVehicle, closeBooking, bookVehicle, walletBalance } = useCampusRide();
-  const [durationKey, setDurationKey] = useState<BookingDurationKey>('1h');
-  const [promoInput, setPromoInput] = useState('');
-  const [appliedPromo, setAppliedPromo] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'wallet' | 'upi'>('wallet');
-  const [sliderValue, setSliderValue] = useState(0);
+  const { bookingRide, closeBooking, confirmBooking, user, isSubmitting } = useCampusRide();
 
-  const breakdown = useMemo(() => {
-    if (!bookingVehicle) return null;
-    return calculateFareBreakdown(
-      bookingVehicle.hourlyRate,
-      bookingVehicle.dailyRate,
-      bookingVehicle.category,
-      durationKey,
-      appliedPromo
-    );
-  }, [bookingVehicle, durationKey, appliedPromo]);
+  if (!bookingRide) return null;
 
-  if (!bookingVehicle || !breakdown) return null;
-
-  const handleApplyPromo = (e: React.FormEvent) => {
-    e.preventDefault();
-    setAppliedPromo(promoInput.trim().toUpperCase());
-  };
-
-  const handleConfirm = () => {
-    const ok = bookVehicle(bookingVehicle, durationKey, appliedPromo, paymentMethod);
-    if (ok) {
-      setSliderValue(0);
-      setPromoInput('');
-      setAppliedPromo('');
-      setDurationKey('1h');
-    } else {
-      setSliderValue(0);
-    }
-  };
-
-  const handleSlideChange = (val: number) => {
-    setSliderValue(val);
-    if (val >= 92) {
-      handleConfirm();
-    }
-  };
-
-  const lowWallet = paymentMethod === 'wallet' && walletBalance < breakdown.total;
+  const isOwnRide =
+    Boolean(user?.email) &&
+    Boolean(bookingRide.riderEmail) &&
+    user!.email.toLowerCase() === bookingRide.riderEmail.toLowerCase();
+  const isBooked = bookingRide.status !== 'available';
 
   return (
     <div
       className="fixed inset-0 z-[55] bg-black/55 backdrop-blur-xs flex items-end md:items-center justify-center"
       role="dialog"
       aria-modal="true"
-      aria-label={`Book ${bookingVehicle.model}`}
+      aria-label={`Ride details from ${bookingRide.pickup} to ${bookingRide.drop}`}
     >
       <div className="w-full max-w-[430px] max-h-[90vh] flex flex-col rounded-t-3xl md:rounded-3xl bg-white dark:bg-[#161B19] text-zinc-900 dark:text-zinc-100 shadow-2xl overflow-hidden animate-sheet-up">
-        {/* Drag handle & Header */}
+        {/* Header */}
         <div className="pt-2.5 pb-3 px-5 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
           <div className="w-10 h-1 rounded-full bg-zinc-300 dark:bg-zinc-700 mx-auto mb-3" />
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-16 h-12 rounded-xl overflow-hidden shrink-0 border border-zinc-200 dark:border-zinc-700">
-                <VehicleArtwork vehicle={bookingVehicle} />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-base font-bold leading-tight truncate">{bookingVehicle.model}</h2>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
-                  {bookingVehicle.pickupSpot} · {bookingVehicle.walkMinutes} min walk
-                </p>
-              </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold leading-tight truncate">
+                {bookingRide.bikeDetails}
+              </h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+                {bookingRide.helmetIncluded ? 'Spare helmet included' : 'Bring your own helmet'}
+              </p>
             </div>
             <button
               type="button"
               onClick={closeBooking}
-              aria-label="Close booking sheet"
+              aria-label="Close booking details"
               className="w-9 h-9 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0"
             >
               <X className="w-4 h-4" />
@@ -86,199 +56,173 @@ export const BookingSheet: React.FC = () => {
           </div>
         </div>
 
-        {/* Scrollable body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-          {/* Duration Picker */}
-          <section>
-            <h3 className="text-xs font-bold text-zinc-500 dark:text-zinc-400 mb-2.5">
-              Select ride duration
-            </h3>
-            <div className="grid grid-cols-2 gap-2">
-              {DURATION_OPTIONS.map((opt) => {
-                const selected = durationKey === opt.key;
-                const pricePreview = calculateFareBreakdown(
-                  bookingVehicle.hourlyRate,
-                  bookingVehicle.dailyRate,
-                  bookingVehicle.category,
-                  opt.key
-                ).baseFare;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setDurationKey(opt.key)}
-                    className={`p-3 rounded-2xl border text-left transition-colors ${
-                      selected
-                        ? 'border-[#FF5722] bg-[#FF5722]/8 text-zinc-900 dark:text-white'
-                        : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/40 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300'
-                    }`}
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {/* Route Summary */}
+          <section className="p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/70 space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <MapPin className="w-4 h-4 text-[#0F9D58] mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  Pickup
+                </p>
+                <p className="text-sm font-bold text-zinc-900 dark:text-white break-words">
+                  {bookingRide.pickup}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 pl-1">
+              <ArrowRight className="w-3.5 h-3.5 text-zinc-400 rotate-90" />
+            </div>
+            <div className="flex items-start gap-2.5">
+              <MapPin className="w-4 h-4 text-[#FF5722] mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  Drop
+                </p>
+                <p className="text-sm font-bold text-zinc-900 dark:text-white break-words">
+                  {bookingRide.drop}
+                </p>
+              </div>
+            </div>
+            <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-700 flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300 font-medium">
+                <Clock className="w-3.5 h-3.5 text-[#FF5722]" />
+                {bookingRide.time}
+              </span>
+              <span className="font-mono text-base font-extrabold text-[#FF5722] tabular-nums">
+                {formatInr(bookingRide.price)}
+              </span>
+            </div>
+          </section>
+
+          {/* Rider (Host) Identity Card with Face Photo */}
+          <section className="p-3.5 rounded-2xl bg-white dark:bg-[#1C2220] border border-zinc-200 dark:border-zinc-700 space-y-2">
+            <p className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
+              Rider (Bike Owner)
+            </p>
+            <div className="flex items-center gap-3">
+              <UserAvatar name={bookingRide.riderName} photo={bookingRide.riderPhoto} size="lg" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-1 truncate">
+                  {bookingRide.riderName}
+                  <BadgeCheck className="w-4 h-4 text-[#0F9D58] shrink-0" />
+                </p>
+                {bookingRide.riderPhone && (
+                  <a
+                    href={`tel:${bookingRide.riderPhone}`}
+                    className="text-xs font-mono text-[#0F9D58] inline-flex items-center gap-1 mt-0.5 hover:underline"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold">{opt.label}</span>
-                      <span className="text-sm font-bold font-mono tabular-nums text-[#FF5722]">
-                        ₹{pricePreview}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">{opt.subtitle}</p>
-                  </button>
-                );
-              })}
+                    <Phone className="w-3 h-3" />
+                    {bookingRide.riderPhone}
+                  </a>
+                )}
+                {bookingRide.riderEmail && (
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                    {bookingRide.riderEmail}
+                  </p>
+                )}
+              </div>
             </div>
           </section>
 
-          {/* Promo Code */}
-          <section>
-            <form onSubmit={handleApplyPromo} className="flex gap-2">
-              <div className="relative flex-1">
-                <Tag className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={promoInput}
-                  onChange={(e) => setPromoInput(e.target.value)}
-                  placeholder="Promo code (e.g. CAMPUS50)"
-                  aria-label="Promo code"
-                  className="w-full h-10 pl-9 pr-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50 text-sm uppercase placeholder:normal-case focus:outline-none focus:ring-2 focus:ring-[#FF5722]"
+          {/* Passenger Face Photo Preview (Booking Person or Already Booked Passenger) */}
+          {bookingRide.passengerName ? (
+            <section className="p-3.5 rounded-2xl bg-[#0F9D58]/8 border border-[#0F9D58]/30 space-y-2">
+              <p className="text-[11px] font-semibold text-[#0B7A44] dark:text-emerald-300">
+                Booked Passenger
+              </p>
+              <div className="flex items-center gap-3">
+                <UserAvatar
+                  name={bookingRide.passengerName}
+                  photo={bookingRide.passengerPhoto}
+                  size="lg"
                 />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-bold text-zinc-900 dark:text-white truncate">
+                    {bookingRide.passengerName}
+                  </p>
+                  {bookingRide.passengerPhone && (
+                    <a
+                      href={`tel:${bookingRide.passengerPhone}`}
+                      className="text-xs font-mono text-[#0F9D58] inline-flex items-center gap-1 mt-0.5 hover:underline"
+                    >
+                      <Phone className="w-3 h-3" />
+                      {bookingRide.passengerPhone}
+                    </a>
+                  )}
+                  {bookingRide.passengerEmail && (
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                      {bookingRide.passengerEmail}
+                    </p>
+                  )}
+                </div>
               </div>
-              <button
-                type="submit"
-                className="px-4 h-10 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-bold whitespace-nowrap shrink-0"
-              >
-                Apply
-              </button>
-            </form>
-            <div className="flex items-center gap-2 mt-2">
-              {['CAMPUS50', 'HOSTEL20'].map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => {
-                    setPromoInput(code);
-                    setAppliedPromo(code);
-                  }}
-                  className="text-[11px] font-semibold text-[#0F9D58] hover:underline"
-                >
-                  Tap to try {code}
-                </button>
-              ))}
-            </div>
-            {breakdown.promoApplied && (
-              <p className="mt-1.5 text-xs font-medium text-[#0F9D58] flex items-center gap-1">
-                <Check className="w-3.5 h-3.5" />
-                {breakdown.promoApplied.code} applied · saved ₹{breakdown.discount}
-                {breakdown.promoApplied.zeroDeposit ? ' + ₹0 deposit' : ''}
-              </p>
-            )}
-            {breakdown.promoError && (
-              <p className="mt-1.5 text-xs font-medium text-red-600 dark:text-red-400">
-                {breakdown.promoError}
-              </p>
-            )}
-          </section>
-
-          {/* Transparent Fare Breakdown */}
-          <section className="p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/70 space-y-2 text-[13px]">
-            <div className="flex items-center justify-between">
-              <span className="text-zinc-600 dark:text-zinc-300">Base ride fare</span>
-              <span className="font-mono tabular-nums font-semibold">₹{breakdown.baseFare}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-zinc-600 dark:text-zinc-300">Student safety &amp; platform fee</span>
-              <span className="font-mono tabular-nums font-semibold">₹{breakdown.platformFee}</span>
-            </div>
-            {breakdown.discount > 0 && (
-              <div className="flex items-center justify-between text-[#0F9D58]">
-                <span>Promo savings ({breakdown.promoApplied?.code})</span>
-                <span className="font-mono tabular-nums font-semibold">-₹{breakdown.discount}</span>
-              </div>
-            )}
-            <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 pt-1 border-t border-zinc-200 dark:border-zinc-700">
-              <span>Refundable security hold (no charge now)</span>
-              <span className="font-mono tabular-nums">₹{breakdown.deposit}</span>
-            </div>
-            <div className="flex items-center justify-between pt-2 border-t border-zinc-200 dark:border-zinc-700 text-[15px] font-bold">
-              <span>Total payable now</span>
-              <span className="font-mono tabular-nums text-[#FF5722]">₹{breakdown.total}</span>
-            </div>
-          </section>
-
-          {/* Payment method */}
-          <section className="space-y-2">
-            <h3 className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Pay instantly</h3>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('wallet')}
-                className={`p-3 rounded-2xl border text-left transition-colors ${
-                  paymentMethod === 'wallet'
-                    ? 'border-[#0F9D58] bg-[#0F9D58]/8'
-                    : 'border-zinc-200 dark:border-zinc-700'
-                }`}
-              >
-                <span className="flex items-center gap-1.5 text-xs font-bold">
-                  <Wallet className="w-3.5 h-3.5 text-[#0F9D58]" />
-                  Campus Wallet
-                </span>
-                <span className="block text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 mt-1">
-                  Bal: ₹{walletBalance}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('upi')}
-                className={`p-3 rounded-2xl border text-left transition-colors ${
-                  paymentMethod === 'upi'
-                    ? 'border-[#0F9D58] bg-[#0F9D58]/8'
-                    : 'border-zinc-200 dark:border-zinc-700'
-                }`}
-              >
-                <span className="flex items-center gap-1.5 text-xs font-bold">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#FF5722]" />
-                  UPI Instant
-                </span>
-                <span className="block text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-                  GPay · PhonePe · Paytm
-                </span>
-              </button>
-            </div>
-            {lowWallet && (
-              <p className="text-xs text-red-600 dark:text-red-400">
-                Wallet balance is lower than ₹{breakdown.total}. Choose UPI Instant or top up in Profile.
-              </p>
-            )}
-          </section>
+            </section>
+          ) : (
+            user &&
+            !isOwnRide && (
+              <section className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 space-y-2">
+                <p className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
+                  Your passenger profile shared with rider
+                </p>
+                <div className="flex items-center gap-3">
+                  <UserAvatar name={user.name} photo={user.photo} size="md" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-bold text-zinc-900 dark:text-white truncate">
+                      {user.name}
+                    </p>
+                    <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                      {user.phone}
+                    </p>
+                    <p className="text-[10px] text-zinc-400 truncate">{user.email}</p>
+                  </div>
+                  <ShieldCheck className="w-4 h-4 text-[#0F9D58] shrink-0" />
+                </div>
+              </section>
+            )
+          )}
         </div>
 
-        {/* Sticky Footer CTA + Slide-to-Unlock feel */}
-        <div className="px-5 py-4 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#161B19] space-y-2.5 shrink-0">
-          <div className="relative h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center overflow-hidden px-2">
-            <div
-              className="absolute inset-y-0 left-0 bg-[#FF5722]/20 transition-[width] duration-75"
-              style={{ width: `${sliderValue}%` }}
-            />
-            <span className="relative text-xs font-bold text-zinc-700 dark:text-zinc-200 pointer-events-none">
-              Slide to pay ₹{breakdown.total} &amp; reserve
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={sliderValue}
-              onChange={(e) => handleSlideChange(Number(e.target.value))}
-              aria-label="Slide to confirm booking"
-              className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-            />
-          </div>
-
-          <button
-            type="button"
-            disabled={lowWallet}
-            onClick={handleConfirm}
-            className="w-full h-12 rounded-2xl bg-[#FF5722] hover:bg-[#E64A19] disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-1.5 transition-colors shadow-sm"
-          >
-            Pay ₹{breakdown.total} with {paymentMethod === 'wallet' ? 'Wallet' : 'UPI'}
-            <ChevronRight className="w-4 h-4" />
-          </button>
+        {/* Sticky Footer CTA */}
+        <div className="px-5 py-4 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#161B19] shrink-0">
+          {isBooked ? (
+            <button
+              type="button"
+              disabled
+              className="w-full h-12 rounded-2xl bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 text-sm font-bold inline-flex items-center justify-center gap-2"
+            >
+              <Bike className="w-4 h-4" />
+              Already Booked
+            </button>
+          ) : isOwnRide ? (
+            <button
+              type="button"
+              disabled
+              className="w-full h-12 rounded-2xl bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 text-sm font-bold"
+            >
+              This is your posted ride
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => void confirmBooking(bookingRide)}
+              className="w-full h-12 rounded-2xl bg-[#FF5722] hover:bg-[#E64A19] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Confirming booking...
+                </>
+              ) : (
+                <>
+                  Confirm Booking · {formatInr(bookingRide.price)}
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
     </div>

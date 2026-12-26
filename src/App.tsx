@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bike, MapPin, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { Bike, Moon, RefreshCw, ShieldCheck, Sun } from 'lucide-react';
 import { CampusRideProvider, useCampusRide } from './context/CampusRideContext';
 import { TopBar } from './components/TopBar';
 import { BottomNav } from './components/BottomNav';
@@ -15,10 +15,10 @@ import { RidesPage } from './pages/RidesPage';
 import { ProfilePage } from './pages/ProfilePage';
 
 const AppShell: React.FC = () => {
-  const { student, activeTab, setActiveTab, vehicles, activeZone, setActiveZone, darkMode, toggleDarkMode } =
+  const { user, activeTab, rides, isLoadingRides, refreshRides, darkMode, toggleDarkMode } =
     useCampusRide();
 
-  const availableCount = vehicles.filter((v) => v.available).length;
+  const availableCount = rides.filter((r) => r.status === 'available').length;
 
   return (
     <div className="min-h-screen w-full bg-[#ECECE8] dark:bg-[#080B0A] text-zinc-900 dark:text-zinc-100 flex items-stretch md:items-center justify-center md:py-6 md:px-6 transition-colors">
@@ -30,64 +30,46 @@ const AppShell: React.FC = () => {
               <span className="w-8 h-8 rounded-xl bg-[#FF5722] text-white flex items-center justify-center">
                 <Bike className="w-4 h-4" />
               </span>
-              By Students · For Students
+              Open Bike Sharing · Live Sync
             </div>
             <h1 className="text-4xl font-extrabold font-display tracking-tight leading-[1.1] text-zinc-900 dark:text-white text-balance">
-              CampusRide mobile app preview
+              CampusRide mobile app
             </h1>
             <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed max-w-[340px]">
-              Peer-to-peer bike, e-cycle, and scooter sharing built for verified college campuses.
-              Rent in seconds between lectures or lend your idle ride to earn pocket money.
+              Share bike and scooter rides between any pickup and drop location. Sign in with Gmail,
+              upload a face photo for easy recognition, and sync rides live with Google Sheets.
             </p>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="p-4 rounded-2xl bg-white dark:bg-[#141917] border border-zinc-200/80 dark:border-zinc-800">
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">Campus rides live</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Open rides live</p>
               <p className="text-2xl font-extrabold font-mono tabular-nums text-zinc-900 dark:text-white mt-0.5">
                 {availableCount}
               </p>
             </div>
             <div className="p-4 rounded-2xl bg-white dark:bg-[#141917] border border-zinc-200/80 dark:border-zinc-800">
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">Starting price</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Total sheet rows</p>
               <p className="text-2xl font-extrabold font-mono tabular-nums text-[#0F9D58] mt-0.5">
-                ₹10/hr
+                {rides.length}
               </p>
             </div>
           </div>
 
-          <div className="space-y-2.5">
-            <p className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-              Quick jump zone
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {(['All Zones', 'Hostel Block A', 'Central Library', 'Tech Park', 'Food Court'] as const).map(
-                (z) => (
-                  <button
-                    key={z}
-                    type="button"
-                    onClick={() => {
-                      setActiveZone(z);
-                      if (student) setActiveTab('home');
-                    }}
-                    className={`h-8 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1 border transition-colors ${
-                      activeZone === z
-                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 border-zinc-900 dark:border-white'
-                        : 'bg-white dark:bg-[#141917] text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'
-                    }`}
-                  >
-                    <MapPin className="w-3 h-3" />
-                    {z}
-                  </button>
-                )
-              )}
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => void refreshRides()}
+            disabled={isLoadingRides}
+            className="h-10 px-4 rounded-xl bg-white dark:bg-[#141917] border border-zinc-200 dark:border-zinc-800 text-xs font-bold text-zinc-800 dark:text-zinc-200 inline-flex items-center justify-center gap-2 self-start hover:border-[#FF5722] disabled:opacity-60 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRides ? 'animate-spin' : ''}`} />
+            {isLoadingRides ? 'Syncing Google Sheets...' : 'Refresh live rides'}
+          </button>
 
           <div className="flex items-center justify-between pt-4 border-t border-zinc-300/70 dark:border-zinc-800 text-xs text-zinc-500 dark:text-zinc-400">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-[#0F9D58]" />
-              Local demo · Saved on device
+              Connected to Google Sheets
             </span>
             <button
               type="button"
@@ -110,7 +92,7 @@ const AppShell: React.FC = () => {
             <span className="w-16 h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-700" />
           </div>
 
-          {!student ? (
+          {!user ? (
             <main className="flex-1 overflow-y-auto no-scrollbar">
               <OnboardingPage />
             </main>

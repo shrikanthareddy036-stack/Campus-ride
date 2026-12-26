@@ -1,156 +1,208 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  ArrowDownLeft,
-  ArrowUpRight,
   BadgeCheck,
+  Camera,
+  Fingerprint,
   Heart,
-  Layers,
+  ImagePlus,
+  Loader2,
   LogOut,
+  Mail,
   Moon,
-  Plus,
-  RotateCcw,
+  Phone,
   Sun,
-  Wallet,
+  Trash2,
 } from 'lucide-react';
 import { useCampusRide } from '../context/CampusRideContext';
-import { PassSvgStudio } from '../components/PassSvgStudio';
+import { formatInr } from '../utils/fare';
+import { compressFacePhoto } from '../utils/image';
+import { isBiometricAvailable } from '../utils/webauthn';
+import { UserAvatar } from '../components/UserAvatar';
 
 export const ProfilePage: React.FC = () => {
   const {
-    student,
-    walletBalance,
-    addWalletMoney,
-    transactions,
+    user,
+    updateUserPhoto,
+    biometricRecord,
+    enableFingerprintForCurrentUser,
+    forgetSavedBiometric,
     favorites,
-    vehicles,
+    rides,
     openBooking,
     darkMode,
     toggleDarkMode,
-    signOutStudent,
-    resetDemo,
+    logout,
+    isSubmitting,
+    pushToast,
   } = useCampusRide();
 
-  const [studioOpen, setStudioOpen] = useState(false);
-  const favVehicles = vehicles.filter((v) => favorites.includes(v.id));
+  const [biometricSupported, setBiometricSupported] = useState(false);
+  const [updatingPhoto, setUpdatingPhoto] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void isBiometricAvailable().then((supported) => {
+      if (active) setBiometricSupported(supported);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const favRides = rides.filter((r) => favorites.includes(r.id));
+  const biometricEnabledForMe =
+    Boolean(biometricRecord) &&
+    Boolean(user?.email) &&
+    biometricRecord!.user.email.toLowerCase() === user!.email.toLowerCase();
+
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUpdatingPhoto(true);
+    try {
+      const compressed = await compressFacePhoto(file);
+      await updateUserPhoto(compressed);
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not update your face photo.',
+        'danger'
+      );
+    } finally {
+      setUpdatingPhoto(false);
+    }
+  };
 
   return (
     <div className="px-4 py-4 space-y-5 pb-8">
-      {/* Verified Student Card */}
-      <section className="rounded-[22px] bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-800 p-4 shadow-sm flex items-center gap-3.5">
-        <div className="w-14 h-14 rounded-2xl bg-[#FF5722] text-white font-display text-xl font-extrabold flex items-center justify-center shrink-0">
-          {(student?.name ?? 'AN')
-            .split(' ')
-            .map((p) => p[0])
-            .join('')
-            .slice(0, 2)
-            .toUpperCase()}
-        </div>
-        <div className="flex-1 min-w-0">
-          <h1 className="text-base font-extrabold text-zinc-900 dark:text-white flex items-center gap-1.5 truncate">
-            {student?.name ?? 'Aarav Nair'}
-            <BadgeCheck className="w-4 h-4 text-[#0F9D58] shrink-0" />
-          </h1>
-          <p className="text-xs font-semibold text-[#0F9D58]">
-            Verified Student · {student?.branch ?? 'CSE'} · {student?.year ?? '3rd Year'}
-          </p>
-          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-            {student?.email ?? 'aarav.nair@iitb.ac.in'}
-          </p>
-        </div>
-      </section>
-
-      {/* Campus Wallet */}
-      <section className="rounded-[22px] bg-zinc-900 dark:bg-[#1C2420] text-white p-4 space-y-3 shadow-md">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-xs text-zinc-300 flex items-center gap-1.5">
-              <Wallet className="w-3.5 h-3.5 text-emerald-400" />
-              Campus Wallet
+      {/* User Profile Card with Face Photo Update */}
+      <section className="rounded-[22px] bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-800 p-4 shadow-sm space-y-4">
+        <div className="flex items-center gap-3.5">
+          <div className="relative shrink-0">
+            <UserAvatar name={user?.name ?? 'User'} photo={user?.photo} size="xl" />
+            {(updatingPhoto || isSubmitting) && (
+              <span className="absolute inset-0 rounded-full bg-black/50 flex items-center justify-center">
+                <Loader2 className="w-5 h-5 animate-spin text-white" />
+              </span>
+            )}
+          </div>
+          <div className="flex-1 min-w-0 space-y-0.5">
+            <h1 className="text-base font-extrabold text-zinc-900 dark:text-white flex items-center gap-1.5 truncate">
+              {user?.name ?? 'Guest'}
+              <BadgeCheck className="w-4 h-4 text-[#0F9D58] shrink-0" />
+            </h1>
+            <p className="text-xs text-zinc-600 dark:text-zinc-300 flex items-center gap-1 truncate">
+              <Mail className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              {user?.email}
             </p>
-            <p className="font-mono text-3xl font-extrabold tabular-nums mt-0.5">
-              ₹{walletBalance}
+            <p className="text-xs font-mono text-zinc-600 dark:text-zinc-300 flex items-center gap-1 truncate">
+              <Phone className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              {user?.phone}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => addWalletMoney(200)}
-            className="h-9 px-3.5 rounded-xl bg-[#0F9D58] hover:bg-[#0B7A44] text-white text-xs font-bold inline-flex items-center gap-1"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add ₹200
-          </button>
         </div>
-        <div className="flex gap-2">
-          {[100, 500].map((amt) => (
-            <button
-              key={amt}
-              type="button"
-              onClick={() => addWalletMoney(amt)}
-              className="flex-1 h-8 rounded-xl bg-white/12 hover:bg-white/20 text-[11px] font-semibold font-mono transition-colors"
-            >
-              + ₹{amt} via UPI
-            </button>
-          ))}
+
+        <div className="grid grid-cols-2 gap-2">
+          <label className="h-9 rounded-xl bg-[#FF5722]/10 hover:bg-[#FF5722]/18 text-[#FF5722] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+            <Camera className="w-3.5 h-3.5" />
+            Retake Selfie
+            <input
+              type="file"
+              accept="image/*"
+              capture="user"
+              onChange={(e) => void handlePhotoChange(e)}
+              className="sr-only"
+              aria-label="Retake face photo with camera"
+            />
+          </label>
+          <label className="h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+            <ImagePlus className="w-3.5 h-3.5" />
+            Upload Photo
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => void handlePhotoChange(e)}
+              className="sr-only"
+              aria-label="Upload new face photo from gallery"
+            />
+          </label>
         </div>
       </section>
 
-      {/* Editable Layered SVG Campus Pass Studio */}
+      {/* Biometric Fingerprint Quick Login Setup */}
       <section className="rounded-[20px] bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-0.5">
             <h2 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-1.5">
-              <Layers className="w-4 h-4 text-[#FF5722]" />
-              Layered Pass &amp; Decal Studio
+              <Fingerprint className="w-4 h-4 text-[#0F9D58]" />
+              Fingerprint Quick Login
             </h2>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Toggle layers, edit text, restyle colors &amp; export .svg
+              {biometricEnabledForMe
+                ? 'Active on this device. Unlock quickly after logout.'
+                : biometricSupported
+                  ? 'Use your phone’s fingerprint or biometrics on next login.'
+                  : 'Not available in this browser — standard Gmail login stays active.'}
             </p>
           </div>
+        </div>
+
+        {biometricEnabledForMe ? (
           <button
             type="button"
-            onClick={() => setStudioOpen((p) => !p)}
-            className="h-8 px-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-bold text-zinc-900 dark:text-white shrink-0"
+            onClick={forgetSavedBiometric}
+            className="w-full h-10 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 inline-flex items-center justify-center gap-1.5"
           >
-            {studioOpen ? 'Hide' : 'Customize'}
+            <Trash2 className="w-3.5 h-3.5" />
+            Remove saved fingerprint
           </button>
-        </div>
-        {studioOpen && (
-          <PassSvgStudio
-            defaultName={student?.name ?? 'Aarav Nair'}
-            defaultBranch={`${student?.branch ?? 'CSE'} · ${student?.year ?? '3rd Year'}`}
-          />
+        ) : (
+          <button
+            type="button"
+            disabled={!biometricSupported}
+            onClick={() => void enableFingerprintForCurrentUser()}
+            className="w-full h-10 rounded-xl bg-[#0F9D58] hover:bg-[#0B7A44] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+          >
+            <Fingerprint className="w-4 h-4" />
+            Enable Fingerprint Login
+          </button>
         )}
       </section>
 
-      {/* Saved Favorites */}
+      {/* Saved Favourite Rides */}
       <section className="space-y-2.5">
         <h2 className="text-sm font-bold text-zinc-900 dark:text-white flex items-center gap-1.5">
           <Heart className="w-4 h-4 text-[#FF5722]" />
-          Saved favourite rides ({favVehicles.length})
+          Saved rides ({favRides.length})
         </h2>
-        {favVehicles.length === 0 ? (
+        {favRides.length === 0 ? (
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Tap the heart on any ride card to bookmark it for fast morning bookings.
+            Tap the heart on any live ride to bookmark it here.
           </p>
         ) : (
           <div className="space-y-2">
-            {favVehicles.map((v) => (
+            {favRides.map((ride) => (
               <div
-                key={v.id}
+                key={ride.id}
                 className="rounded-2xl bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-800 px-3.5 py-2.5 flex items-center justify-between gap-2"
               >
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-zinc-900 dark:text-white truncate">{v.model}</p>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                    {v.zone} · ₹{v.hourlyRate}/hr
-                  </p>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <UserAvatar name={ride.riderName} photo={ride.riderPhoto} size="xs" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-zinc-900 dark:text-white truncate">
+                      {ride.pickup} → {ride.drop}
+                    </p>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                      {ride.time} · {formatInr(ride.price)}
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => openBooking(v)}
+                  onClick={() => openBooking(ride)}
                   className="h-8 px-3 rounded-xl bg-[#FF5722] text-white text-[11px] font-bold shrink-0"
                 >
-                  Book
+                  View
                 </button>
               </div>
             ))}
@@ -158,82 +210,34 @@ export const ProfilePage: React.FC = () => {
         )}
       </section>
 
-      {/* Wallet Transactions */}
-      <section className="space-y-2.5">
-        <h2 className="text-sm font-bold text-zinc-900 dark:text-white">Wallet history</h2>
-        <div className="rounded-[20px] bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800">
-          {transactions.slice(0, 6).map((txn) => {
-            const isCredit = txn.amount > 0 && txn.type !== 'withdrawal';
-            return (
-              <div key={txn.id} className="px-3.5 py-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                      isCredit
-                        ? 'bg-[#0F9D58]/12 text-[#0F9D58]'
-                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
-                    }`}
-                  >
-                    {isCredit ? (
-                      <ArrowDownLeft className="w-4 h-4" />
-                    ) : (
-                      <ArrowUpRight className="w-4 h-4" />
-                    )}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-zinc-900 dark:text-white truncate">
-                      {txn.title}
-                    </p>
-                    <p className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
-                      {txn.subtitle} · {txn.timestamp}
-                    </p>
-                  </div>
-                </div>
-                <span
-                  className={`font-mono text-xs font-bold tabular-nums shrink-0 ${
-                    isCredit ? 'text-[#0F9D58]' : 'text-zinc-900 dark:text-zinc-100'
-                  }`}
-                >
-                  {isCredit ? '+' : '-'}₹{Math.abs(txn.amount)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Preferences */}
-      <section className="space-y-2 pt-1">
+      {/* Preferences & Logout */}
+      <section className="space-y-2.5 pt-1">
         <button
           type="button"
           onClick={toggleDarkMode}
           className="w-full h-11 px-4 rounded-2xl bg-white dark:bg-[#161B19] border border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs font-semibold"
         >
           <span className="inline-flex items-center gap-2">
-            {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-zinc-600" />}
+            {darkMode ? (
+              <Sun className="w-4 h-4 text-amber-400" />
+            ) : (
+              <Moon className="w-4 h-4 text-zinc-600" />
+            )}
             Appearance
           </span>
-          <span className="text-zinc-500 dark:text-zinc-400">{darkMode ? 'Dark Mode' : 'Light Mode'}</span>
+          <span className="text-zinc-500 dark:text-zinc-400">
+            {darkMode ? 'Dark Mode' : 'Light Mode'}
+          </span>
         </button>
 
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={resetDemo}
-            className="h-10 rounded-2xl border border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-300 inline-flex items-center justify-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset Demo
-          </button>
-          <button
-            type="button"
-            onClick={signOutStudent}
-            className="h-10 rounded-2xl border border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-red-600 dark:text-red-400 inline-flex items-center justify-center gap-1.5"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Re-verify ID
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={logout}
+          className="w-full h-11 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-bold text-red-600 dark:text-red-400 inline-flex items-center justify-center gap-2 hover:bg-red-100 dark:hover:bg-red-950/70 transition-colors"
+        >
+          <LogOut className="w-4 h-4" />
+          Logout
+        </button>
       </section>
     </div>
   );

@@ -1,596 +1,450 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  DEFAULT_VERIFIED_STUDENT,
-  INITIAL_HOST_REQUESTS,
-  INITIAL_PAST_RIDES,
-  INITIAL_TRANSACTIONS,
-  INITIAL_VEHICLES,
-} from '../data/campusData';
-import type {
-  ActiveRide,
-  AppMode,
-  AppTab,
-  BookingDurationKey,
-  CampusZone,
-  HostRequest,
-  PastRide,
-  RideChecklist,
-  StudentProfile,
-  ToastMessage,
-  Vehicle,
-  VehicleCategory,
-  WalletTransaction,
-} from '../types';
+  bookRideInSheet,
+  fetchLiveRides,
+  postRideToSheet,
+  registerUserInSheet,
+  type PostRidePayload,
+} from '../services/sheetsApi';
+import type { AppMode, AppTab, LiveRide, ToastMessage, UserProfile } from '../types';
 import {
-  calculateCo2SavedGrams,
-  calculateFareBreakdown,
-  DURATION_OPTIONS,
-  generateHandoverOtp,
-} from '../utils/fare';
+  clearBiometricRecord,
+  loadBiometricRecord,
+  registerBiometricCredential,
+  updateBiometricUserProfile,
+  verifyBiometricCredential,
+  type BiometricRecord,
+} from '../utils/webauthn';
 
-const STORAGE_KEY = 'campusride_state_v1';
+const SESSION_KEY = 'campusride_session_v2';
+const PREFS_KEY = 'campusride_prefs_v2';
 
-interface PersistedState {
+interface PreferencesState {
   darkMode: boolean;
-  student: StudentProfile | null;
-  mode: AppMode;
-  activeZone: CampusZone;
-  vehicles: Vehicle[];
   favorites: string[];
-  walletBalance: number;
-  transactions: WalletTransaction[];
-  activeRide: ActiveRide | null;
-  pastRides: PastRide[];
-  hostRequests: HostRequest[];
-  todayEarnings: number;
-  weeklyEarnings: number;
 }
 
-const getDefaultState = (): PersistedState => ({
-  darkMode: false,
-  student: null,
-  mode: 'rider',
-  activeZone: 'All Zones',
-  vehicles: INITIAL_VEHICLES,
-  favorites: ['veh-activa-6g', 'veh-yulu-miracle'],
-  walletBalance: 413,
-  transactions: INITIAL_TRANSACTIONS,
-  activeRide: null,
-  pastRides: INITIAL_PAST_RIDES,
-  hostRequests: INITIAL_HOST_REQUESTS,
-  todayEarnings: 145,
-  weeklyEarnings: 860,
-});
-
-function loadInitialState(): PersistedState {
-  const fallback = getDefaultState();
-  const params = new URLSearchParams(window.location.search);
-  const autoStart = params.get('autostart') === '1';
-
+function loadSavedUser(): UserProfile | null {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return autoStart ? { ...fallback, student: DEFAULT_VERIFIED_STUDENT } : fallback;
-    }
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    const merged: PersistedState = {
-      ...fallback,
-      ...parsed,
-      vehicles:
-        Array.isArray(parsed.vehicles) && parsed.vehicles.length > 0
-          ? parsed.vehicles
-          : INITIAL_VEHICLES,
-      transactions: Array.isArray(parsed.transactions) ? parsed.transactions : INITIAL_TRANSACTIONS,
-      pastRides: Array.isArray(parsed.pastRides) ? parsed.pastRides : INITIAL_PAST_RIDES,
-      hostRequests: Array.isArray(parsed.hostRequests) ? parsed.hostRequests : INITIAL_HOST_REQUESTS,
-      favorites: Array.isArray(parsed.favorites) ? parsed.favorites : fallback.favorites,
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    if (!parsed.name || !parsed.email || !parsed.phone) return null;
+    return {
+      name: parsed.name,
+      email: parsed.email.toLowerCase(),
+      phone: parsed.phone,
+      photo: typeof parsed.photo === 'string' ? parsed.photo : '',
+      verifiedAt: parsed.verifiedAt,
     };
-    if (autoStart && !merged.student) {
-      merged.student = DEFAULT_VERIFIED_STUDENT;
-    }
-    return merged;
   } catch {
-    return autoStart ? { ...fallback, student: DEFAULT_VERIFIED_STUDENT } : fallback;
+    return null;
   }
 }
 
-interface CampusRideContextValue extends PersistedState {
+function loadPreferences(): PreferencesState {
+  try {
+    const raw = window.localStorage.getItem(PREFS_KEY);
+    if (!raw) return { darkMode: false, favorites: [] };
+    const parsed = JSON.parse(raw) as Partial<PreferencesState>;
+    return {
+      darkMode: Boolean(parsed.darkMode),
+      favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
+    };
+  } catch {
+    return { darkMode: false, favorites: [] };
+  }
+}
+
+interface CampusRideContextValue {
+  user: UserProfile | null;
+  biometricRecord: BiometricRecord | null;
+  darkMode: boolean;
+  toggleDarkMode: () => void;
   activeTab: AppTab;
   setActiveTab: (tab: AppTab) => void;
-  bookingVehicle: Vehicle | null;
-  openBooking: (vehicle: Vehicle) => void;
+  mode: AppMode;
+  setMode: (mode: AppMode) => void;
+  locationSearch: string;
+  setLocationSearch: (value: string) => void;
+  rides: LiveRide[];
+  isLoadingRides: boolean;
+  ridesError: string | null;
+  isSubmitting: boolean;
+  refreshRides: (options?: { silent?: boolean }) => Promise<void>;
+  favorites: string[];
+  toggleFavorite: (rideId: string) => void;
+  bookingRide: LiveRide | null;
+  openBooking: (ride: LiveRide) => void;
   closeBooking: () => void;
   sosOpen: boolean;
   setSosOpen: (open: boolean) => void;
-  toggleDarkMode: () => void;
-  setMode: (mode: AppMode) => void;
-  setActiveZone: (zone: CampusZone) => void;
-  completeOnboarding: (profile: StudentProfile) => void;
-  signOutStudent: () => void;
-  toggleFavorite: (vehicleId: string) => void;
-  addWalletMoney: (amount: number) => void;
-  withdrawEarnings: (upiId: string) => boolean;
-  bookVehicle: (
-    vehicle: Vehicle,
-    durationKey: BookingDurationKey,
-    promoCode: string,
-    paymentMethod: 'wallet' | 'upi'
-  ) => boolean;
-  updateChecklist: (partial: Partial<RideChecklist>) => void;
-  startActiveRide: () => void;
-  endActiveRide: () => void;
-  submitRideReview: (rating: number, compliments: string[]) => void;
-  addHostListing: (input: {
-    category: VehicleCategory;
-    model: string;
-    hourlyRate: number;
-    dailyRate: number;
-    zone: Exclude<CampusZone, 'All Zones'>;
-    pickupSpot: string;
-    helmetIncluded: boolean;
-    slots: string[];
-  }) => void;
-  toggleVehicleAvailability: (vehicleId: string) => void;
-  respondHostRequest: (requestId: string, action: 'accepted' | 'declined' | 'handed_over', otpInput?: string) => boolean;
-  pendingRequestCount: number;
+  signUpWithGmail: (profile: UserProfile, enableBiometric?: boolean) => Promise<boolean>;
+  updateUserPhoto: (photo: string) => Promise<void>;
+  loginWithFingerprint: () => Promise<boolean>;
+  enableFingerprintForCurrentUser: () => Promise<boolean>;
+  forgetSavedBiometric: () => void;
+  logout: () => void;
+  publishRide: (input: PostRidePayload) => Promise<boolean>;
+  confirmBooking: (ride: LiveRide) => Promise<boolean>;
+  myPostedRides: LiveRide[];
+  myBookedRides: LiveRide[];
   toasts: ToastMessage[];
   pushToast: (message: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
-  resetDemo: () => void;
 }
 
 const CampusRideContext = createContext<CampusRideContextValue | null>(null);
 
 export const CampusRideProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<PersistedState>(loadInitialState);
+  const [user, setUser] = useState<UserProfile | null>(loadSavedUser);
+  const [biometricRecord, setBiometricRecord] = useState<BiometricRecord | null>(loadBiometricRecord);
+  const [prefs, setPrefs] = useState<PreferencesState>(loadPreferences);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
-  const [bookingVehicle, setBookingVehicle] = useState<Vehicle | null>(null);
+  const [mode, setModeState] = useState<AppMode>('rider');
+  const [locationSearch, setLocationSearch] = useState('');
+
+  const [rides, setRides] = useState<LiveRide[]>([]);
+  const [isLoadingRides, setIsLoadingRides] = useState(false);
+  const [ridesError, setRidesError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [bookingRide, setBookingRide] = useState<LiveRide | null>(null);
   const [sosOpen, setSosOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const pushToast = (message: string, tone: ToastMessage['tone'] = 'success') => {
+  const pushToast = useCallback((message: string, tone: ToastMessage['tone'] = 'success') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3200);
-  };
+    }, 3800);
+  }, []);
 
-  const dismissToast = (id: string) => {
+  const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
-  };
+  }, []);
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
     } catch {
-      // Ignore quota errors in restricted sandboxes
+      // Ignore storage errors
     }
-  }, [state]);
+  }, [prefs]);
 
   useEffect(() => {
     const root = document.documentElement;
-    if (state.darkMode) {
+    if (prefs.darkMode) {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
     }
-  }, [state.darkMode]);
+  }, [prefs.darkMode]);
 
-  const nowTimeLabel = () => {
-    const d = new Date();
-    return `Today, ${d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`;
-  };
-
-  const toggleDarkMode = () => {
-    setState((prev) => ({ ...prev, darkMode: !prev.darkMode }));
-  };
-
-  const setMode = (mode: AppMode) => {
-    setState((prev) => ({ ...prev, mode }));
-    if (mode === 'host') {
-      setActiveTab('host');
-      pushToast('Switched to Host Mode — manage requests & earnings', 'info');
-    } else {
-      setActiveTab('home');
-      pushToast('Switched to Rider Mode — find a ride nearby', 'info');
-    }
-  };
-
-  const setActiveZone = (activeZone: CampusZone) => {
-    setState((prev) => ({ ...prev, activeZone }));
-  };
-
-  const completeOnboarding = (profile: StudentProfile) => {
-    setState((prev) => ({ ...prev, student: profile }));
-    setActiveTab('home');
-    pushToast(`Welcome, ${profile.name}! Verified student badge unlocked.`, 'success');
-  };
-
-  const signOutStudent = () => {
-    setState((prev) => ({ ...prev, student: null }));
-    setActiveTab('home');
-  };
-
-  const toggleFavorite = (vehicleId: string) => {
-    setState((prev) => {
-      const exists = prev.favorites.includes(vehicleId);
-      const favorites = exists
-        ? prev.favorites.filter((id) => id !== vehicleId)
-        : [...prev.favorites, vehicleId];
-      pushToast(exists ? 'Removed from saved rides' : 'Saved to favourite rides', 'info');
-      return { ...prev, favorites };
-    });
-  };
-
-  const addWalletMoney = (amount: number) => {
-    const clean = Math.max(0, Math.round(amount));
-    if (clean < 10) return;
-    setState((prev) => ({
-      ...prev,
-      walletBalance: prev.walletBalance + clean,
-      transactions: [
-        {
-          id: `txn-${Date.now()}`,
-          title: 'Campus Wallet Top-up',
-          subtitle: 'Instant UPI transfer',
-          amount: clean,
-          timestamp: nowTimeLabel(),
-          type: 'topup',
-        },
-        ...prev.transactions,
-      ],
-    }));
-    pushToast(`₹${clean} added to your Campus Wallet`, 'success');
-  };
-
-  const withdrawEarnings = (upiId: string) => {
-    const trimmed = upiId.trim();
-    if (!trimmed.includes('@') || trimmed.length < 5) {
-      pushToast('Enter a valid UPI ID like name@okaxis', 'warning');
-      return false;
-    }
-    if (state.todayEarnings <= 0) {
-      pushToast('No pending earnings available to withdraw', 'info');
-      return false;
-    }
-    const payout = state.todayEarnings;
-    setState((prev) => ({
-      ...prev,
-      todayEarnings: 0,
-      transactions: [
-        {
-          id: `txn-${Date.now()}`,
-          title: `Withdrawn to ${trimmed}`,
-          subtitle: 'Host earnings UPI payout',
-          amount: payout,
-          timestamp: nowTimeLabel(),
-          type: 'withdrawal',
-        },
-        ...prev.transactions,
-      ],
-    }));
-    pushToast(`₹${payout} sent instantly to ${trimmed}`, 'success');
-    return true;
-  };
-
-  const bookVehicle = (
-    vehicle: Vehicle,
-    durationKey: BookingDurationKey,
-    promoCode: string,
-    paymentMethod: 'wallet' | 'upi'
-  ) => {
-    const breakdown = calculateFareBreakdown(
-      vehicle.hourlyRate,
-      vehicle.dailyRate,
-      vehicle.category,
-      durationKey,
-      promoCode
-    );
-    if (paymentMethod === 'wallet' && state.walletBalance < breakdown.total) {
-      pushToast(`Insufficient wallet balance (need ₹${breakdown.total}). Switch to UPI or top up.`, 'warning');
-      return false;
-    }
-
-    const durationMeta = DURATION_OPTIONS.find((d) => d.key === durationKey) ?? DURATION_OPTIONS[1];
-    const otp = generateHandoverOtp(`${vehicle.id}-${Date.now()}`);
-    const newRide: ActiveRide = {
-      id: `ride-${Date.now()}`,
-      vehicleId: vehicle.id,
-      durationKey,
-      durationLabel: durationMeta.label,
-      otp,
-      qrCodeToken: `CR-${vehicle.plateSuffix.replace(/\s+/g, '')}-${otp}`,
-      status: 'awaiting_handover',
-      paymentMethod,
-      promoCode: breakdown.promoApplied?.code,
-      baseFare: breakdown.baseFare,
-      discount: breakdown.discount,
-      platformFee: breakdown.platformFee,
-      deposit: breakdown.deposit,
-      totalPaid: breakdown.total,
-      bookedAt: Date.now(),
-      checklist: {
-        brakes: false,
-        tyres: false,
-        helmet: !vehicle.helmetIncluded,
-      },
-      hostName: vehicle.host.name,
-      hostPhone: vehicle.host.phone,
-      vehicleModel: vehicle.model,
-      pickupSpot: vehicle.pickupSpot,
-      zone: vehicle.zone,
-      category: vehicle.category,
-      hourlyRate: vehicle.hourlyRate,
-    };
-
-    setState((prev) => ({
-      ...prev,
-      walletBalance: paymentMethod === 'wallet' ? prev.walletBalance - breakdown.total : prev.walletBalance,
-      activeRide: newRide,
-      transactions: [
-        {
-          id: `txn-${Date.now()}`,
-          title: vehicle.model,
-          subtitle: `${durationMeta.label} · ${paymentMethod === 'wallet' ? 'Campus Wallet' : 'UPI'}`,
-          amount: -breakdown.total,
-          timestamp: nowTimeLabel(),
-          type: 'ride',
-        },
-        ...prev.transactions,
-      ],
-    }));
-
-    setBookingVehicle(null);
-    setActiveTab('rides');
-    pushToast(`Booked ${vehicle.model}! Handover OTP: ${otp}`, 'success');
-    return true;
-  };
-
-  const updateChecklist = (partial: Partial<RideChecklist>) => {
-    setState((prev) => {
-      if (!prev.activeRide) return prev;
-      return {
-        ...prev,
-        activeRide: {
-          ...prev.activeRide,
-          checklist: {
-            ...prev.activeRide.checklist,
-            ...partial,
-          },
-        },
-      };
-    });
-  };
-
-  const startActiveRide = () => {
-    setState((prev) => {
-      if (!prev.activeRide) return prev;
-      return {
-        ...prev,
-        activeRide: {
-          ...prev.activeRide,
-          status: 'in_progress',
-          startedAt: Date.now(),
-        },
-      };
-    });
-    pushToast('Ride unlocked! Safe riding on campus.', 'success');
-  };
-
-  const endActiveRide = () => {
-    setState((prev) => {
-      if (!prev.activeRide) return prev;
-      return {
-        ...prev,
-        activeRide: {
-          ...prev.activeRide,
-          status: 'completed_pending_review',
-          endedAt: Date.now(),
-        },
-      };
-    });
-    pushToast('Ride ended. Rate your host to complete.', 'info');
-  };
-
-  const submitRideReview = (rating: number, compliments: string[]) => {
-    setState((prev) => {
-      if (!prev.activeRide) return prev;
-      const elapsedMins = prev.activeRide.startedAt
-        ? Math.max(15, Math.round(((prev.activeRide.endedAt ?? Date.now()) - prev.activeRide.startedAt) / 60000))
-        : 30;
-      const co2SavedGrams = calculateCo2SavedGrams(prev.activeRide.category, elapsedMins);
-      const completed: PastRide = {
-        id: prev.activeRide.id,
-        vehicleId: prev.activeRide.vehicleId,
-        vehicleModel: prev.activeRide.vehicleModel,
-        hostName: prev.activeRide.hostName,
-        category: prev.activeRide.category,
-        zone: prev.activeRide.zone,
-        dateLabel: nowTimeLabel(),
-        durationLabel: prev.activeRide.durationLabel,
-        totalPaid: prev.activeRide.totalPaid,
-        co2SavedGrams,
-        rating,
-        compliments,
-      };
-      return {
-        ...prev,
-        activeRide: null,
-        pastRides: [completed, ...prev.pastRides],
-      };
-    });
-    pushToast('Thanks for rating! Green ride logged.', 'success');
-    setActiveTab('rides');
-  };
-
-  const addHostListing: CampusRideContextValue['addHostListing'] = (input) => {
-    const student = state.student ?? DEFAULT_VERIFIED_STUDENT;
-    const initials = student.name
-      .split(' ')
-      .map((s) => s[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase();
-
-    const zoneOffsets: Record<Exclude<CampusZone, 'All Zones'>, { x: number; y: number }> = {
-      'Main Gate': { x: 22 + Math.floor(Math.random() * 8), y: 74 + Math.floor(Math.random() * 8) },
-      'Hostel Block A': { x: 22 + Math.floor(Math.random() * 8), y: 20 + Math.floor(Math.random() * 8) },
-      'Central Library': { x: 48 + Math.floor(Math.random() * 8), y: 36 + Math.floor(Math.random() * 8) },
-      'Tech Park': { x: 74 + Math.floor(Math.random() * 8), y: 24 + Math.floor(Math.random() * 8) },
-      'Food Court': { x: 66 + Math.floor(Math.random() * 8), y: 68 + Math.floor(Math.random() * 8) },
-    };
-
-    const artworkByCategory: Record<VehicleCategory, Vehicle['artworkVariant']> = {
-      cycle: 'rockrider',
-      ecycle: 'ather',
-      scooter: 'ather',
-      bike: 'pulsar',
-    };
-
-    const newVehicle: Vehicle = {
-      id: `veh-user-${Date.now()}`,
-      model: input.model.trim(),
-      category: input.category,
-      zone: input.zone,
-      pickupSpot: input.pickupSpot.trim(),
-      distanceMeters: 120,
-      walkMinutes: 2,
-      hourlyRate: Math.round(input.hourlyRate),
-      dailyRate: Math.round(input.dailyRate),
-      energyLevel: input.category === 'cycle' ? 100 : 88,
-      energyLabel: input.category === 'cycle' ? 'Manual' : input.category === 'ecycle' ? 'Battery' : 'Fuel',
-      helmetIncluded: input.helmetIncluded,
-      rating: 5.0,
-      reviewCount: 1,
-      host: {
-        name: student.name,
-        department: student.branch,
-        year: student.year,
-        rating: 5.0,
-        ridesHosted: 1,
-        phone: '+91 98450 00123',
-        initials,
-      },
-      artworkVariant: artworkByCategory[input.category],
-      colorTag: 'Student Listed',
-      plateSuffix: `CAMP-${Math.floor(100 + Math.random() * 899)}`,
-      mapX: zoneOffsets[input.zone].x,
-      mapY: zoneOffsets[input.zone].y,
-      availableSlots: input.slots,
-      available: true,
-      isUserListing: true,
-    };
-
-    setState((prev) => ({
-      ...prev,
-      vehicles: [newVehicle, ...prev.vehicles],
-    }));
-    pushToast(`${newVehicle.model} is now live on CampusRide!`, 'success');
-  };
-
-  const toggleVehicleAvailability = (vehicleId: string) => {
-    setState((prev) => ({
-      ...prev,
-      vehicles: prev.vehicles.map((v) =>
-        v.id === vehicleId ? { ...v, available: !v.available } : v
-      ),
-    }));
-  };
-
-  const respondHostRequest = (
-    requestId: string,
-    action: 'accepted' | 'declined' | 'handed_over',
-    otpInput?: string
-  ) => {
-    const req = state.hostRequests.find((r) => r.id === requestId);
-    if (!req) return false;
-    if (action === 'handed_over') {
-      if ((otpInput ?? '').trim() !== req.otp) {
-        pushToast('Incorrect handover OTP. Check the rider’s screen.', 'danger');
-        return false;
+  const persistUser = useCallback((profile: UserProfile | null) => {
+    setUser(profile);
+    try {
+      if (profile) {
+        window.localStorage.setItem(SESSION_KEY, JSON.stringify(profile));
+        updateBiometricUserProfile(profile);
+      } else {
+        window.localStorage.removeItem(SESSION_KEY);
       }
-      setState((prev) => ({
-        ...prev,
-        hostRequests: prev.hostRequests.map((r) =>
-          r.id === requestId ? { ...r, status: 'handed_over' } : r
-        ),
-        todayEarnings: prev.todayEarnings + req.payout,
-        weeklyEarnings: prev.weeklyEarnings + req.payout,
-        walletBalance: prev.walletBalance + req.payout,
-        transactions: [
-          {
-            id: `txn-${Date.now()}`,
-            title: `Host Payout · ${req.vehicleModel}`,
-            subtitle: `Handed over to ${req.riderName}`,
-            amount: req.payout,
-            timestamp: nowTimeLabel(),
-            type: 'earning',
-          },
-          ...prev.transactions,
-        ],
-      }));
-      pushToast(`Handover verified! ₹${req.payout} credited to your earnings.`, 'success');
-      return true;
+    } catch {
+      // Ignore storage errors
     }
+  }, []);
 
-    setState((prev) => ({
-      ...prev,
-      hostRequests: prev.hostRequests.map((r) =>
-        r.id === requestId ? { ...r, status: action } : r
-      ),
-    }));
-    pushToast(
-      action === 'accepted'
-        ? `Accepted ${req.riderName}'s booking. Ask for OTP ${req.otp} at pickup.`
-        : `Declined ${req.riderName}'s request.`,
-      action === 'accepted' ? 'success' : 'info'
-    );
-    return true;
-  };
-
-  const resetDemo = () => {
-    window.localStorage.removeItem(STORAGE_KEY);
-    setState({ ...getDefaultState(), student: DEFAULT_VERIFIED_STUDENT });
-    setActiveTab('home');
-    pushToast('Demo data refreshed', 'info');
-  };
-
-  const pendingRequestCount = useMemo(
-    () => state.hostRequests.filter((r) => r.status === 'pending').length,
-    [state.hostRequests]
+  const refreshRides = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!options?.silent) {
+        setIsLoadingRides(true);
+      }
+      setRidesError(null);
+      try {
+        const live = await fetchLiveRides();
+        setRides(live);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to reach Google Sheets right now.';
+        setRidesError(message);
+        if (!options?.silent) {
+          pushToast(message, 'danger');
+        }
+      } finally {
+        setIsLoadingRides(false);
+      }
+    },
+    [pushToast]
   );
 
+  // Fetch live rides from Google Sheets on app load
+  useEffect(() => {
+    void refreshRides();
+  }, [refreshRides]);
+
+  const toggleDarkMode = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, darkMode: !prev.darkMode }));
+  }, []);
+
+  const setActiveTabSynced = useCallback((tab: AppTab) => {
+    setActiveTab(tab);
+    if (tab === 'host') {
+      setModeState('host');
+    } else if (tab === 'home') {
+      setModeState('rider');
+    }
+  }, []);
+
+  const setMode = useCallback(
+    (nextMode: AppMode) => {
+      setModeState(nextMode);
+      if (nextMode === 'host') {
+        setActiveTab('host');
+      } else {
+        setActiveTab('home');
+      }
+    },
+    []
+  );
+
+  const toggleFavorite = useCallback(
+    (rideId: string) => {
+      setPrefs((prev) => {
+        const exists = prev.favorites.includes(rideId);
+        const favorites = exists
+          ? prev.favorites.filter((id) => id !== rideId)
+          : [...prev.favorites, rideId];
+        pushToast(exists ? 'Removed from saved rides' : 'Saved to favourites', 'info');
+        return { ...prev, favorites };
+      });
+    },
+    [pushToast]
+  );
+
+  const signUpWithGmail = useCallback(
+    async (profile: UserProfile, enableBiometric = false): Promise<boolean> => {
+      setIsSubmitting(true);
+      try {
+        const normalized: UserProfile = {
+          name: profile.name.trim(),
+          email: profile.email.trim().toLowerCase(),
+          phone: profile.phone.trim(),
+          photo: profile.photo,
+          verifiedAt: new Date().toISOString(),
+        };
+
+        await registerUserInSheet(normalized);
+        persistUser(normalized);
+
+        if (enableBiometric) {
+          try {
+            const record = await registerBiometricCredential(normalized);
+            setBiometricRecord(record);
+            pushToast('Account saved & Fingerprint quick login enabled!', 'success');
+          } catch (bioErr) {
+            const bioMsg =
+              bioErr instanceof Error ? bioErr.message : 'Biometric setup skipped.';
+            pushToast(`Signed in! (${bioMsg})`, 'info');
+          }
+        } else {
+          pushToast(`Welcome, ${normalized.name}! Profile saved to Google Sheets.`, 'success');
+        }
+
+        setActiveTab('home');
+        void refreshRides({ silent: true });
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not save your account to Google Sheets. Check connection and retry.';
+        pushToast(msg, 'danger');
+        return false;
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [persistUser, pushToast, refreshRides]
+  );
+
+  const updateUserPhoto = useCallback(
+    async (photo: string) => {
+      if (!user) return;
+      const updated: UserProfile = { ...user, photo };
+      setIsSubmitting(true);
+      try {
+        await registerUserInSheet(updated);
+        persistUser(updated);
+        setBiometricRecord(loadBiometricRecord());
+        pushToast('Face photo updated!', 'success');
+      } catch (err) {
+        // Still update local session so user sees their photo immediately, while reporting sync error
+        persistUser(updated);
+        const msg = err instanceof Error ? err.message : 'Photo saved locally; sync failed.';
+        pushToast(msg, 'warning');
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [persistUser, pushToast, user]
+  );
+
+  const enableFingerprintForCurrentUser = useCallback(async (): Promise<boolean> => {
+    if (!user) return false;
+    try {
+      const record = await registerBiometricCredential(user);
+      setBiometricRecord(record);
+      pushToast('Fingerprint quick login enabled on this device!', 'success');
+      return true;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not enable fingerprint login on this device.';
+      pushToast(msg, 'warning');
+      return false;
+    }
+  }, [pushToast, user]);
+
+  const loginWithFingerprint = useCallback(async (): Promise<boolean> => {
+    setIsSubmitting(true);
+    try {
+      const unlockedUser = await verifyBiometricCredential();
+      persistUser(unlockedUser);
+      setActiveTab('home');
+      pushToast(`Welcome back, ${unlockedUser.name}!`, 'success');
+      void refreshRides({ silent: true });
+      return true;
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Fingerprint login failed. Sign in with Gmail.';
+      pushToast(msg, 'warning');
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [persistUser, pushToast, refreshRides]);
+
+  const forgetSavedBiometric = useCallback(() => {
+    clearBiometricRecord();
+    setBiometricRecord(null);
+    pushToast('Saved fingerprint removed from this device.', 'info');
+  }, [pushToast]);
+
+  const logout = useCallback(() => {
+    persistUser(null);
+    setBookingRide(null);
+    setActiveTab('home');
+    setModeState('rider');
+    setBiometricRecord(loadBiometricRecord());
+    pushToast('Logged out successfully.', 'info');
+  }, [persistUser, pushToast]);
+
+  const publishRide = useCallback(
+    async (input: PostRidePayload): Promise<boolean> => {
+      if (!user) {
+        pushToast('Please sign in first to post a ride.', 'warning');
+        return false;
+      }
+      setIsSubmitting(true);
+      try {
+        await postRideToSheet(input, user);
+        pushToast(`Ride posted: ${input.pickup} → ${input.drop}!`, 'success');
+        await refreshRides();
+        setActiveTab('home');
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Could not post ride to Google Sheets.';
+        pushToast(msg, 'danger');
+        return false;
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [pushToast, refreshRides, user]
+  );
+
+  const confirmBooking = useCallback(
+    async (ride: LiveRide): Promise<boolean> => {
+      if (!user) {
+        pushToast('Please sign in first to book a ride.', 'warning');
+        return false;
+      }
+      if (ride.riderEmail && ride.riderEmail.toLowerCase() === user.email.toLowerCase()) {
+        pushToast('You cannot book your own posted ride.', 'warning');
+        return false;
+      }
+      setIsSubmitting(true);
+      try {
+        await bookRideInSheet(ride, user);
+        setBookingRide(null);
+        pushToast(`Booking confirmed with ${ride.riderName}!`, 'success');
+        await refreshRides();
+        setActiveTab('rides');
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Booking failed. Please try again.';
+        pushToast(msg, 'danger');
+        return false;
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [pushToast, refreshRides, user]
+  );
+
+  const myPostedRides = useMemo(() => {
+    if (!user) return [];
+    const me = user.email.toLowerCase();
+    return rides.filter((r) => r.riderEmail.toLowerCase() === me);
+  }, [rides, user]);
+
+  const myBookedRides = useMemo(() => {
+    if (!user) return [];
+    const me = user.email.toLowerCase();
+    return rides.filter((r) => (r.passengerEmail ?? '').toLowerCase() === me);
+  }, [rides, user]);
+
   const value: CampusRideContextValue = {
-    ...state,
+    user,
+    biometricRecord,
+    darkMode: prefs.darkMode,
+    toggleDarkMode,
     activeTab,
-    setActiveTab,
-    bookingVehicle,
-    openBooking: (v) => setBookingVehicle(v),
-    closeBooking: () => setBookingVehicle(null),
+    setActiveTab: setActiveTabSynced,
+    mode,
+    setMode,
+    locationSearch,
+    setLocationSearch,
+    rides,
+    isLoadingRides,
+    ridesError,
+    isSubmitting,
+    refreshRides,
+    favorites: prefs.favorites,
+    toggleFavorite,
+    bookingRide,
+    openBooking: (ride) => setBookingRide(ride),
+    closeBooking: () => setBookingRide(null),
     sosOpen,
     setSosOpen,
-    toggleDarkMode,
-    setMode,
-    setActiveZone,
-    completeOnboarding,
-    signOutStudent,
-    toggleFavorite,
-    addWalletMoney,
-    withdrawEarnings,
-    bookVehicle,
-    updateChecklist,
-    startActiveRide,
-    endActiveRide,
-    submitRideReview,
-    addHostListing,
-    toggleVehicleAvailability,
-    respondHostRequest,
-    pendingRequestCount,
+    signUpWithGmail,
+    updateUserPhoto,
+    loginWithFingerprint,
+    enableFingerprintForCurrentUser,
+    forgetSavedBiometric,
+    logout,
+    publishRide,
+    confirmBooking,
+    myPostedRides,
+    myBookedRides,
     toasts,
     pushToast,
     dismissToast,
-    resetDemo,
   };
 
   return <CampusRideContext.Provider value={value}>{children}</CampusRideContext.Provider>;

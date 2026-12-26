@@ -5,14 +5,15 @@ import type { AppTab } from '../types';
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.FC<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
-  { id: 'map', label: 'Map', icon: Map },
-  { id: 'host', label: 'Lend Bike', icon: PlusCircle },
-  { id: 'rides', label: 'Rides', icon: Bike },
+  { id: 'map', label: 'Routes', icon: Map },
+  { id: 'host', label: 'Post Ride', icon: PlusCircle },
+  { id: 'rides', label: 'My Rides', icon: Bike },
   { id: 'profile', label: 'Profile', icon: User },
 ];
 
 export const BottomNav: React.FC = () => {
-  const { activeTab, setActiveTab, pendingRequestCount, activeRide } = useCampusRide();
+  const { activeTab, setActiveTab, myPostedRides, myBookedRides } = useCampusRide();
+  const bookedOnMyPosts = myPostedRides.filter((r) => r.status === 'booked').length;
 
   return (
     <nav
@@ -22,8 +23,8 @@ export const BottomNav: React.FC = () => {
       {NAV_ITEMS.map((item) => {
         const Icon = item.icon;
         const active = activeTab === item.id;
-        const showHostCount = item.id === 'host' && pendingRequestCount > 0;
-        const showRideTag = item.id === 'rides' && activeRide !== null;
+        const showHostCount = item.id === 'host' && bookedOnMyPosts > 0;
+        const showRideTag = item.id === 'rides' && myBookedRides.length > 0;
 
         return (
           <button
@@ -42,11 +43,13 @@ export const BottomNav: React.FC = () => {
               <Icon className="w-5 h-5" />
               {showHostCount && (
                 <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#0F9D58] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
-                  {pendingRequestCount}
+                  {bookedOnMyPosts}
                 </span>
               )}
               {showRideTag && (
-                <span className="absolute -top-1 -right-1.5 w-2.5 h-2.5 rounded-full bg-[#FF5722] ring-2 ring-white dark:ring-[#161B19]" />
+                <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#FF5722] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {myBookedRides.length}
+                </span>
               )}
             </span>
             <span className={`text-[10px] mt-1 tracking-tight whitespace-nowrap ${active ? 'font-bold' : 'font-medium'}`}>
